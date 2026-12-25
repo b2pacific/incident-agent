@@ -82,8 +82,37 @@ func TestLoki(t *testing.T) {
 	}
 }
 
-func TestJaeger(t *testing.T) {
+func TestJaegerV3(t *testing.T) {
+	calls := 0
 	j := Jaeger{serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v3/services" {
+			fmt.Fprint(w, `{"services":["cart","jaeger"]}`)
+			return
+		}
+		if calls++; calls > 1 { // how it says that nothing matched
+			http.Error(w, `{"error":{"httpCode":404,"message":"No traces found"}}`, http.StatusNotFound)
+			return
+		}
+		one := `{"result":{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"cart"}}]},"scopeSpans":[{"spans":[
+			{"traceId":"t","spanId":"%s","parentSpanId":"a","name":"get","kind":2,"startTimeUnixNano":"%d","endTimeUnixNano":"%d","attributes":[{"key":"http.status_code","value":{"intValue":"503"}}],"status":{"code":2,"message":"pool"}}]}]}]}}`
+		at := t0.UnixNano()
+		fmt.Fprintf(w, one+"\n"+one, "b", at, at+2e6, "c", at, at+1)
+	})}
+	s, partial, err := j.Spans(context.Background(), telemetry.SpanQuery{Window: win})
+	if err != nil || partial || len(s) != 2 || calls != jaegerSlices {
+		t.Fatalf("spans = %+v, %v, %v after %d calls; want two spans, and none asked of jaeger itself", s, partial, err, calls)
+	}
+	if x := s[0]; !x.Error || x.ParentID != "a" || x.Service != "cart" || x.Kind != "server" || x.StatusMessage != "pool" || x.Peer != "http.status_code=503" || x.Duration != 2*time.Millisecond {
+		t.Errorf("span = %+v", x)
+	}
+}
+
+func TestJaegerLegacy(t *testing.T) {
+	j := Jaeger{serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/api/v3") {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Path == "/api/services" {
 			fmt.Fprint(w, `{"data":["cart","frontend"]}`)
 			return

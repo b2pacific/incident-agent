@@ -22,6 +22,8 @@ type Endpoint struct {
 
 var client = &http.Client{Timeout: 60 * time.Second}
 
+var errNotFound = errors.New("404 not found")
+
 // maxBody bounds one answer, so a broad query cannot exhaust memory.
 const maxBody = 64 << 20
 
@@ -58,6 +60,9 @@ func (e Endpoint) fetch(ctx context.Context, path string, q url.Values) ([]byte,
 	}
 	if len(data) > maxBody {
 		return nil, fmt.Errorf("%s: the answer is larger than %d MB; narrow the query", path, maxBody>>20)
+	}
+	if resp.StatusCode == http.StatusNotFound {
+		return nil, fmt.Errorf("%s: %w", path, errNotFound)
 	}
 	if resp.StatusCode != http.StatusOK {
 		if len(data) > 500 {
