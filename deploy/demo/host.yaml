@@ -1,0 +1,5 @@
+# The same systems seen from the host, for incident-agent investigate -config.
+# The config repository and the profiles are only reachable inside the network.
+prometheus: {url: "http://127.0.0.1:19090"}
+loki: {url: "http://127.0.0.1:13100"}
+jaeger: {url: "http://127.0.0.1:16686"}

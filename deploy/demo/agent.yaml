@@ -1,0 +1,8 @@
+prometheus: {url: "http://prometheus:9090"}
+loki: {url: "http://loki:3100"}
+jaeger: {url: "http://jaeger:16686"}
+repos: [/repos/shop-config]
+profiles:
+  frontend: http://frontend:8080
+  cart: http://cart:8080
+  ads: http://ads:8080

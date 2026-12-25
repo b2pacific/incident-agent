@@ -1,0 +1,7 @@
+route: {receiver: agent, group_by: [cluster], group_wait: 20s, repeat_interval: 1h}
+receivers:
+  - name: agent
+    webhook_configs:
+      - url: http://agent:8080/webhook/alertmanager
+        send_resolved: false
+        http_config: {authorization: {credentials: demo-token-for-local-use}}

@@ -1,0 +1,72 @@
+# A small shop with real telemetry and faults to switch on. See docs/demo.md.
+name: incident-agent-demo
+
+x-shop: &shop
+  build: {context: ../.., dockerfile: deploy/demo/Dockerfile}
+  image: incident-agent-demo-shop
+  volumes: ["shop-config:/config:ro"]
+  depends_on:
+    setup: {condition: service_completed_successfully}
+  cpus: 0.5
+  mem_limit: 128m
+
+services:
+  # Creates the shop's config repository, with an innocent commit in it.
+  setup:
+    image: alpine/git:latest
+    entrypoint: [sh, /demo/fault.sh]
+    command: [init]
+    volumes: ["shop-config:/config", "./fault.sh:/demo/fault.sh:ro"]
+
+  frontend:
+    <<: *shop
+    environment: &env {ROLE: frontend, CONFIG: /config/shop.env, LOKI_URL: "http://loki:3100", OTLP_URL: "http://jaeger:4318"}
+  cart:
+    <<: *shop
+    environment: {<<: *env, ROLE: cart}
+  ads:
+    <<: *shop
+    environment: {<<: *env, ROLE: ads}
+  customers:
+    <<: *shop
+    environment: {<<: *env, ROLE: load}
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes: ["./prometheus.yaml:/etc/prometheus/prometheus.yml:ro", "./rules.yaml:/etc/prometheus/rules.yaml:ro"]
+    ports: ["127.0.0.1:19090:9090"]
+    mem_limit: 256m
+  loki:
+    image: grafana/loki:3.6.24
+    ports: ["127.0.0.1:13100:3100"]
+    mem_limit: 512m
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports: ["127.0.0.1:16686:16686"]
+    mem_limit: 768m
+
+  # The agent itself, started by alerts: docker compose --profile agent up
+  alertmanager:
+    profiles: [agent]
+    image: prom/alertmanager:v0.35.1
+    volumes: ["./alertmanager.yaml:/etc/alertmanager/alertmanager.yml:ro"]
+    mem_limit: 128m
+  agent:
+    profiles: [agent]
+    build: {context: ../..}
+    image: incident-agent
+    command: [serve, -config, /etc/incident-agent.yaml, -addr, "0.0.0.0:8080", -dir, /data, -lookback, 15m, -model, "${MODEL:-claude-opus-5-6}"]
+    environment:
+      INCIDENT_AGENT_TOKEN: demo-token-for-local-use
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+      OLLAMA_URL: "${OLLAMA_URL:-http://host.docker.internal:11434}"
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    volumes: ["./agent.yaml:/etc/incident-agent.yaml:ro", "shop-config:/repos/shop-config:ro", "agent-data:/data"]
+    ports: ["127.0.0.1:18080:8080"]
+    depends_on:
+      setup: {condition: service_completed_successfully}
+    mem_limit: 256m
+
+volumes:
+  shop-config:
+  agent-data:
