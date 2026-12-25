@@ -50,7 +50,7 @@ func ParseTruth(data []byte) (*Truth, error) {
 			g.Filter = []string{"^" + regexp.QuoteMeta(g.Name) + "$"}
 		}
 		for _, p := range g.Filter {
-			re, err := regexp.Compile(p)
+			re, err := compile(p)
 			if err != nil {
 				return nil, fmt.Errorf("group %s: %w", g.ID, err)
 			}
@@ -61,6 +61,15 @@ func ParseTruth(data []byte) (*Truth, error) {
 		return nil, fmt.Errorf("no root cause among %d groups", len(t.Groups))
 	}
 	return &t, nil
+}
+
+// compile reads a pattern of the dataset. Most are regular expressions, but a
+// few are shell patterns such as "*".
+func compile(p string) (*regexp.Regexp, error) {
+	if re, err := regexp.Compile(p); err == nil {
+		return re, nil
+	}
+	return regexp.Compile("^" + strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*") + "$")
 }
 
 // Score is the result of one answer.

@@ -62,6 +62,11 @@ func Run(ctx context.Context, p Plan) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w (run bench fetch first)", scenarioName(n), err)
 			}
+			// An unreadable truth must show before money is spent. The agent gets
+			// nothing of it.
+			if _, err := readTruth(p.Data, n); err != nil {
+				return err
+			}
 			res, runErr := p.Investigate(ctx, src)
 			if ctx.Err() != nil {
 				return ctx.Err()
@@ -73,7 +78,6 @@ func Run(ctx context.Context, p Plan) error {
 				note = res.Diagnosis.Outcome
 			}
 			rec.Result = res // a failed run still cost something
-			// Only now, after the agent is done, is the truth opened.
 			if rec.Visible, err = visible(ctx, p.Data, n, src); err != nil {
 				return err
 			}

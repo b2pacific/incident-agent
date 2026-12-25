@@ -96,3 +96,18 @@ func TestVisible(t *testing.T) {
 		t.Errorf("a group with a name and no filter: %+v", s)
 	}
 }
+
+func TestShellPatterns(t *testing.T) {
+	tr, err := ParseTruth([]byte(`groups: [{id: a, kind: Pod, namespace: shop, filter: ["*"], root_cause: true}, {id: b, kind: Service, filter: ["*-db"], root_cause: true}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod, svc := telemetry.Entity{Namespace: "shop", Kind: "Pod", Name: "x"}, telemetry.Entity{Namespace: "shop", Kind: "Service", Name: "cart-db"}
+	if s := tr.Score([]telemetry.Entity{pod, svc}); s.Value != 1 {
+		t.Errorf("%+v", s)
+	}
+	svc.Name = "db-cart"
+	if s := tr.Score([]telemetry.Entity{pod, svc}); s.Value != 0 {
+		t.Errorf("another name matched: %+v", s)
+	}
+}
