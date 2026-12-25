@@ -248,6 +248,7 @@ var churn = map[string]bool{"Lease": true, "Event": true, "EndpointSlice": true,
 
 type change struct {
 	at      time.Time
+	after   time.Time // for an edit seen only later: it happened between after and at
 	text    string
 	created string // set for a plain creation, which can be grouped
 }
@@ -295,7 +296,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		}
 		cs = append(cs, writes...)
 		for _, c := range cs {
-			if w.Contains(c.at) {
+			if w.Contains(c.at) || !c.after.IsZero() && c.after.Before(w.End) && c.at.After(w.Start) {
 				changes = append(changes, c)
 			} else if c.at.Before(w.Start) {
 				earlier++
@@ -315,8 +316,11 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 	near := func(c change) time.Duration { return b.onset.Sub(c.at).Abs() }
 	sort.SliceStable(changes, func(i, j int) bool { return near(changes[i]) < near(changes[j]) })
 	var s strings.Builder
-	fmt.Fprintf(&s, "%d changes. Closest to %s first. An edit is dated when it was first seen, so it happened earlier than that, but after the other time shown.\n"+hint, len(changes), clock(b.onset))
+	fmt.Fprintf(&s, "%d changes. Closest to %s first. The recording is checked now and then, so an edit can have happened at any time in the interval shown.\n"+hint, len(changes), clock(b.onset))
 	for _, c := range changes {
+		if !c.after.IsZero() {
+			s.WriteString("between " + clock(c.after) + " and ")
+		}
 		s.WriteString(clock(c.at) + " " + c.text + "\n")
 	}
 	return s.String(), nil
@@ -399,7 +403,7 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 				if len(d) > 25 {
 					d = append(d[:25], fmt.Sprintf("and %d more fields", len(d)-25))
 				}
-				out = append(out, change{at: o.Seen, text: "EDITED " + name + " at some time after " + clock(vs[i-1].Seen) + "\n    " + strings.Join(d, "\n    ")})
+				out = append(out, change{at: o.Seen, after: vs[i-1].Seen, text: "EDITED " + name + "\n    " + strings.Join(d, "\n    ")})
 			}
 		}
 		prev = cur
