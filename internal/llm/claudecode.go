@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -67,6 +68,7 @@ type codeChat struct {
 	n      int
 
 	mu       sync.Mutex
+	limited  bool // the plan has no allowance left
 	model    string
 	settled  metered            // confirmed at the end of a turn
 	live     map[string]metered // messages since then
@@ -298,6 +300,7 @@ type codeEvent struct {
 			Output     int64 `json:"output_tokens"`
 		}
 	}
+	RateLimit  struct{ Status string } `json:"rate_limit_info"`
 	Result     string
 	IsError    bool    `json:"is_error"`
 	StopReason string  `json:"stop_reason"`
@@ -315,7 +318,7 @@ func (c *codeChat) read(ctx context.Context, r io.Reader) error {
 			if err := json.Unmarshal(line, &typ); err != nil {
 				return fmt.Errorf("unexpected output: %w", err)
 			}
-			if typ.Type == "assistant" || typ.Type == "result" {
+			if typ.Type == "assistant" || typ.Type == "result" || typ.Type == "rate_limit_event" {
 				var e codeEvent
 				if err := json.Unmarshal(line, &e); err != nil {
 					return fmt.Errorf("unexpected output: %w", err)
@@ -337,10 +340,16 @@ func (c *codeChat) read(ctx context.Context, r io.Reader) error {
 	}
 }
 
+var reLimit = regexp.MustCompile(`(?i)\b(hit your|usage|session|weekly) .{0,20}limit`)
+
 // note updates the meters, and returns the end of a turn if e is one.
 func (c *codeChat) note(e codeEvent) *turnEnd {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if e.Type == "rate_limit_event" {
+		c.limited = e.RateLimit.Status == "rejected"
+		return nil
+	}
 	if e.Type == "assistant" {
 		if m := e.Message; Priced(m.Model) { // Claude Code also writes messages of its own
 			c.model = m.Model
@@ -360,6 +369,8 @@ func (c *codeChat) note(e codeEvent) *turnEnd {
 	switch {
 	case e.StopReason == "refusal":
 		end.err = ErrRefused
+	case e.IsError && (c.limited || reLimit.MatchString(e.Result)):
+		end.err = fmt.Errorf("claude code: %w: %s", ErrLimit, e.Result)
 	case e.IsError || e.Subtype != "success":
 		end.err = fmt.Errorf("claude code: %s: %s", e.Subtype, e.Result)
 	}

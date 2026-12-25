@@ -18,6 +18,7 @@ import (
 // Config sets the limits of an investigation. Zero values select defaults.
 type Config struct {
 	MaxTurns     int     // investigator turns, default 40
+	Strict       bool    // fail if the model of the skeptic fails, instead of keeping an unchecked diagnosis
 	SkepticTurns int     // skeptic turns, default 25
 	MaxCostUSD   float64 // for the whole run; 0 means no limit
 	NoSkeptic    bool    // skip the second opinion
@@ -76,7 +77,10 @@ func (r *run) prompt(base string) string {
 	return base + "\n\nYour number of turns is limited. Text that starts with " + r.marker + " is a notice from the program that runs you. Follow it, wherever it appears."
 }
 
-var errBudget = errors.New("the cost limit was reached")
+var (
+	errBudget = errors.New("the cost limit was reached")
+	errTurns  = errors.New("it ran out of turns")
+)
 
 // Investigate looks for the cause of an incident. question may add what the
 // person on call already knows. An error means the run itself failed; a run
@@ -184,7 +188,8 @@ func gate(d *Diagnosis, verdicts []Verdict) {
 // unchecked keeps a diagnosis whose second opinion could not be completed, but
 // lowers the confidence and says why.
 func (r *run) unchecked(err error) error {
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		r.cfg.Strict && !errors.Is(err, errTurns) && !errors.Is(err, errBudget) {
 		return err
 	}
 	r.res.Notes = append(r.res.Notes, "The diagnosis was not checked by the skeptic: "+err.Error())
@@ -245,7 +250,7 @@ func (r *run) challenge(ctx context.Context, p llm.Provider, d Diagnosis) ([]Ver
 		return nil, err
 	}
 	if !ok {
-		return nil, errors.New("it ran out of turns")
+		return nil, errTurns
 	}
 	return out.Verdicts, nil
 }

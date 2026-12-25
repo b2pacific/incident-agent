@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/b2pacific/incident-agent/internal/agent"
+	"github.com/b2pacific/incident-agent/internal/llm"
 	"github.com/b2pacific/incident-agent/internal/snapshot"
 	"github.com/b2pacific/incident-agent/internal/telemetry"
 )
@@ -61,13 +62,13 @@ func Run(ctx context.Context, p Plan) error {
 			if err != nil {
 				return fmt.Errorf("%s: %w (run bench fetch first)", scenarioName(n), err)
 			}
-			res, err := p.Investigate(ctx, src)
+			res, runErr := p.Investigate(ctx, src)
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
 			note := ""
-			if err != nil {
-				rec.Error, note = err.Error(), "failed: "+err.Error()
+			if runErr != nil {
+				rec.Error, note = runErr.Error(), "failed: "+runErr.Error()
 			} else {
 				note = res.Diagnosis.Outcome
 			}
@@ -81,6 +82,9 @@ func Run(ctx context.Context, p Plan) error {
 			}
 			if p.Progress != nil {
 				p.Progress(fmt.Sprintf("%s run %d: %s", scenarioName(n), rep, note))
+			}
+			if errors.Is(runErr, llm.ErrLimit) {
+				return fmt.Errorf("stopped, run the same command again later: %w", runErr)
 			}
 		}
 	}

@@ -77,6 +77,10 @@ type Provider interface {
 	Chat(system string, tools []ToolSpec) Chat
 }
 
+// ErrLimit means the allowance of the account is used up for now, so that
+// further requests are pointless.
+var ErrLimit = errors.New("the usage limit was reached")
+
 // ErrRefused means the model declined to answer.
 var ErrRefused = errors.New("the model declined the request")
 

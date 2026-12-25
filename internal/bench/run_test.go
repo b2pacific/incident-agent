@@ -14,6 +14,7 @@ import (
 
 	"github.com/b2pacific/incident-agent/internal/agent"
 	"github.com/b2pacific/incident-agent/internal/fixture"
+	"github.com/b2pacific/incident-agent/internal/llm"
 	"github.com/b2pacific/incident-agent/internal/telemetry"
 )
 
@@ -51,6 +52,27 @@ func TestRunResumesAndReports(t *testing.T) {
 	lines, details, err := Report(data, out)
 	if err != nil || lines[0].Score != 1 || lines[0].Cost != 1 || !strings.Contains(Markdown(lines, details), "| v | dev | 1 | 2 | 100% (100% to 100%) | 100% of 1 scenarios |") {
 		t.Errorf("%v\n%s", err, Markdown(lines, details))
+	}
+}
+
+func TestRunStopsAtTheUsageLimit(t *testing.T) {
+	data, out := t.TempDir(), t.TempDir()
+	if err := fixture.Write(SnapshotDir(data, 1)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "truth"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(TruthPath(data, 1), []byte("groups: [{id: c, kind: Pod, filter: [x], root_cause: true}]"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	p := Plan{Data: data, Out: out, Variant: "v", Scenarios: []int{1}, Repeats: 3, Investigate: func(context.Context, telemetry.Sources) (*agent.Result, error) {
+		calls++
+		return nil, fmt.Errorf("provider: %w", llm.ErrLimit)
+	}}
+	if err := Run(context.Background(), p); !errors.Is(err, llm.ErrLimit) || calls != 1 {
+		t.Errorf("%d calls, %v; want it to stop at once", calls, err)
 	}
 }
 

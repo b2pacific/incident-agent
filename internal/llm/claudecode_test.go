@@ -77,7 +77,8 @@ func fakeClaude(mode string) error {
 	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
 		turn++
 		if mode == "limit" {
-			fmt.Println(`{"type":"result","subtype":"success","is_error":true,"result":"usage limit reached"}`)
+			fmt.Println(`{"type":"rate_limit_event","rate_limit_info":{"status":"rejected"}}`)
+			fmt.Println(`{"type":"result","subtype":"success","is_error":true,"result":"come back later"}`)
 			continue
 		}
 		fmt.Printf(`{"type":"assistant","message":{"id":"m%d","model":"claude-opus-5-6","usage":{"input_tokens":100,"output_tokens":1}}}`+"\n", turn)
@@ -154,7 +155,7 @@ func TestClaudeCode(t *testing.T) {
 }
 
 func TestClaudeCodeFailures(t *testing.T) {
-	for mode, want := range map[string]string{"limit": "usage limit reached", "crash": "not signed in"} {
+	for mode, want := range map[string]string{"limit": ErrLimit.Error(), "crash": "not signed in"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, c := fake(t, mode)
 			if _, err := c.Send(ctx, Turn{Text: "go"}); err == nil || !strings.Contains(err.Error(), want) {

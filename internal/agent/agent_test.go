@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -222,5 +223,19 @@ func TestLastTurnsAreForTheAnswer(t *testing.T) {
 	last := strings.Join(heard[len(heard)-2:], " ")
 	if !strings.Contains(last, marker+" Not run") || !strings.Contains(last, marker+" 2 turns left") {
 		t.Errorf("notices lack the marker %s: %s", marker, last)
+	}
+}
+
+type noChat struct{ llm.Provider }
+
+func (noChat) Chat(string, []llm.ToolSpec) llm.Chat { return failed{llm.ErrLimit} }
+
+func TestStrictFailsWithTheSkeptic(t *testing.T) {
+	for _, strict := range []bool{false, true} {
+		p := script(t, []llm.ToolCall{changes, right})
+		_, err := Investigate(context.Background(), p, noChat{p}, source(t), "", Config{Strict: strict})
+		if errors.Is(err, llm.ErrLimit) != strict {
+			t.Errorf("strict %v: %v", strict, err)
+		}
 	}
 }

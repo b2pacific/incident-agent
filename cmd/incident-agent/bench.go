@@ -70,6 +70,7 @@ func benchmark(ctx context.Context, args []string, stdout, stderr io.Writer) err
 		return bench.Run(ctx, bench.Plan{
 			Data: *data, Out: *out, Variant: *variant, Scenarios: ns, Repeats: *repeats,
 			Investigate: func(ctx context.Context, src telemetry.Sources) (*agent.Result, error) {
+				m.cfg.Strict = true // an outage of the skeptic must not count as an answer
 				ctx, cancel := context.WithTimeout(ctx, *timeout)
 				defer cancel()
 				src.Name = "Recorded incident" // the scenario number could be a hint
