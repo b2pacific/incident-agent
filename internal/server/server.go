@@ -1,0 +1,409 @@
+// Package server starts investigations when Alertmanager reports an alert, and
+// shows the results.
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/b2pacific/incident-agent/internal/agent"
+	"github.com/b2pacific/incident-agent/internal/redact"
+	"github.com/b2pacific/incident-agent/internal/report"
+	"github.com/b2pacific/incident-agent/internal/telemetry"
+)
+
+// Config sets up a Server. Zero values select defaults.
+type Config struct {
+	Token       string        // required; protects everything but /healthz
+	Dir         string        // where investigations are kept
+	Workers     int           // investigations at the same time, default 1
+	Queue       int           // investigations that may wait, default 20
+	Lookback    time.Duration // telemetry to read before the first alert, default 1h
+	Settle      time.Duration // wait before starting, so that evidence can arrive
+	Cooldown    time.Duration // ignore repeats of an alert group for this long, default 30m
+	Timeout     time.Duration // for one investigation, default 20m
+	DailyCost   float64       // stop starting investigations after this many US dollars in 24 hours; 0 means no limit
+	SlackURL    string        // incoming webhook; empty turns it off
+	ExternalURL string        // address of this server, for links in messages
+	Log         *slog.Logger
+	Investigate func(ctx context.Context, name string, w telemetry.Window) (*agent.Result, error)
+}
+
+// States of a run.
+const (
+	queued  = "queued"
+	running = "running"
+	done    = "done"
+	failed  = "failed"
+)
+
+// Run is one investigation as stored on disk.
+type Run struct {
+	ID       string    `json:"id"`
+	Title    string    `json:"title"`
+	Group    string    `json:"group"`
+	State    string    `json:"state"`
+	Error    string    `json:"error,omitempty"`
+	Answer   string    `json:"answer,omitempty"`
+	Cost     float64   `json:"cost_usd"`
+	Created  time.Time `json:"created"`
+	Finished time.Time `json:"finished"`
+	First    time.Time `json:"first_alert"`
+}
+
+// Server is an http.Handler that owns a queue of investigations.
+type Server struct {
+	cfg   Config
+	mux   *http.ServeMux
+	queue chan string
+
+	mu      sync.Mutex
+	runs    map[string]*Run
+	metrics counters
+}
+
+type counters struct{ webhooks, rejected, duplicates, overBudget, found, insufficient, failed, slackErrors int }
+
+// New loads earlier investigations. Those that were cut off are marked as
+// failed, so that the next notification for the alert starts a new one.
+func New(cfg Config) (*Server, error) {
+	if len(cfg.Token) < 16 {
+		return nil, errors.New("the server token must have at least 16 characters")
+	}
+	def := func(d *time.Duration, v time.Duration) {
+		if *d <= 0 {
+			*d = v
+		}
+	}
+	def(&cfg.Lookback, time.Hour)
+	def(&cfg.Cooldown, 30*time.Minute)
+	def(&cfg.Timeout, 20*time.Minute)
+	cfg.Workers, cfg.Queue = max(1, cfg.Workers), max(1, cfg.Queue)
+	if cfg.Log == nil {
+		cfg.Log = slog.New(slog.DiscardHandler)
+	}
+	runs, err := loadRuns(cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+	s := &Server{cfg: cfg, queue: make(chan string, cfg.Queue), runs: runs, mux: http.NewServeMux()}
+	for _, r := range runs {
+		if r.State == queued || r.State == running {
+			r.State, r.Error, r.Finished = failed, "The server stopped before this finished.", time.Now().UTC()
+			if err := saveRun(cfg.Dir, r); err != nil {
+				return nil, err
+			}
+		}
+	}
+	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
+	s.mux.Handle("POST /webhook/alertmanager", s.auth(s.webhook))
+	s.mux.Handle("GET /{$}", s.auth(s.index))
+	s.mux.Handle("GET /investigations/{id}", s.auth(s.file("report.html", "text/html; charset=utf-8")))
+	s.mux.Handle("GET /api/investigations/{id}", s.auth(s.file("result.json", "application/json")))
+	s.mux.Handle("GET /metrics", s.auth(s.serveMetrics))
+	return s, nil
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Referrer-Policy", "no-referrer")
+	s.mux.ServeHTTP(w, r)
+}
+
+// auth accepts the token as a bearer token, or as the password of basic
+// authentication so that a browser can ask for it.
+func (s *Server) auth(next http.HandlerFunc) http.Handler {
+	want := sha256.Sum256([]byte(s.cfg.Token))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok {
+			_, got, _ = r.BasicAuth()
+		}
+		sum := sha256.Sum256([]byte(got))
+		if subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="incident-agent"`)
+			http.Error(w, "a token is required", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
+	})
+}
+
+// Work runs investigations until ctx ends.
+func (s *Server) Work(ctx context.Context) {
+	var wg sync.WaitGroup
+	for range s.cfg.Workers {
+		wg.Go(func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case id := <-s.queue:
+					s.run(ctx, id)
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+type notification struct {
+	Status       string            `json:"status"`
+	GroupKey     string            `json:"groupKey"`
+	CommonLabels map[string]string `json:"commonLabels"`
+	Alerts       []struct {
+		Status   string            `json:"status"`
+		Labels   map[string]string `json:"labels"`
+		StartsAt time.Time         `json:"startsAt"`
+	} `json:"alerts"`
+}
+
+func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
+	s.count(func(c *counters) { c.webhooks++ })
+	var n notification
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<20)).Decode(&n); err != nil {
+		http.Error(w, "the body is not an Alertmanager notification", http.StatusBadRequest)
+		return
+	}
+	var first time.Time
+	names := map[string]bool{}
+	for _, a := range n.Alerts {
+		if a.Status != "firing" {
+			continue
+		}
+		names[a.Labels["alertname"]] = true
+		if first.IsZero() || a.StartsAt.Before(first) {
+			first = a.StartsAt
+		}
+	}
+	if len(names) == 0 || n.GroupKey == "" {
+		reply(w, http.StatusOK, "nothing is firing", "")
+		return
+	}
+	run := &Run{ID: newID(), Title: title(names, n.CommonLabels), Group: n.GroupKey, State: queued, Created: time.Now().UTC(), First: first.UTC()}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if old := s.recent(n.GroupKey); old != nil {
+		s.metrics.duplicates++
+		reply(w, http.StatusOK, "already investigated", old.ID)
+		return
+	}
+	if len(s.queue) == cap(s.queue) { // Alertmanager tries again later
+		s.metrics.rejected++
+		http.Error(w, "the queue is full", http.StatusServiceUnavailable)
+		return
+	}
+	if err := saveRun(s.cfg.Dir, run); err != nil {
+		s.cfg.Log.Error("save run", "err", err)
+		http.Error(w, "could not store the investigation", http.StatusInternalServerError)
+		return
+	}
+	s.runs[run.ID] = run
+	s.queue <- run.ID // cannot block: only this function sends, and it holds the lock
+	reply(w, http.StatusAccepted, "queued", run.ID)
+}
+
+// recent finds a run that makes another one for the same group pointless.
+// Failed runs do not count.
+func (s *Server) recent(group string) *Run {
+	for _, r := range s.runs {
+		if r.Group == group && (r.State == queued || r.State == running || r.State == done && time.Since(r.Finished) < s.cfg.Cooldown) {
+			return r
+		}
+	}
+	return nil
+}
+
+func reply(w http.ResponseWriter, code int, status, id string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "id": id})
+}
+
+func title(names map[string]bool, labels map[string]string) string {
+	l := make([]string, 0, len(names))
+	for n := range names {
+		l = append(l, n)
+	}
+	sort.Strings(l)
+	t := strings.Join(l, ", ")
+	for _, k := range []string{"namespace", "service", "service_name", "job"} {
+		if v := labels[k]; v != "" {
+			t += " " + k + "=" + v
+		}
+	}
+	// The title reaches the model, so an alert label must not be able to add
+	// lines that look like a prompt.
+	t = strings.Join(strings.Fields(redact.Text(t)), " ")
+	if len(t) > 200 {
+		t = strings.ToValidUTF8(t[:200], "") + "..."
+	}
+	return t
+}
+
+func newID() string {
+	b := make([]byte, 6)
+	_, _ = rand.Read(b) // never fails
+	return time.Now().UTC().Format("20060102-150405-") + hex.EncodeToString(b)
+}
+
+// spent adds up the cost of the last 24 hours. The caller holds the lock.
+func (s *Server) spent() float64 {
+	sum := 0.0
+	for _, r := range s.runs {
+		if time.Since(r.Finished) < 24*time.Hour {
+			sum += r.Cost
+		}
+	}
+	return sum
+}
+
+func (s *Server) run(ctx context.Context, id string) {
+	s.mu.Lock()
+	r := s.runs[id]
+	over := s.cfg.DailyCost > 0 && s.spent() >= s.cfg.DailyCost
+	wait := time.Until(r.Created.Add(s.cfg.Settle))
+	s.mu.Unlock()
+	if over {
+		s.finish(r, nil, fmt.Errorf("the daily limit of $%.2f is used up", s.cfg.DailyCost), func(c *counters) { c.overBudget++ })
+		return
+	}
+	select {
+	case <-ctx.Done():
+		return // New marks it as failed
+	case <-time.After(wait):
+	}
+	s.update(r, func() { r.State = running })
+	s.cfg.Log.Info("investigation started", "id", id, "title", r.Title)
+	c, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
+	defer cancel()
+	res, err := s.cfg.Investigate(c, r.Title, telemetry.Window{Start: r.First.Add(-s.cfg.Lookback), End: time.Now().UTC()})
+	if err == nil {
+		err = saveResult(s.cfg.Dir, id, res)
+	}
+	s.finish(r, res, err, func(c *counters) {
+		switch {
+		case err != nil:
+			c.failed++
+		case res.Diagnosis.Outcome == agent.Found:
+			c.found++
+		default:
+			c.insufficient++
+		}
+	})
+	if err == nil && s.cfg.SlackURL != "" {
+		if err := s.notify(ctx, r, res); err != nil {
+			s.cfg.Log.Error("notify Slack", "id", id, "err", err)
+			s.count(func(c *counters) { c.slackErrors++ })
+		}
+	}
+}
+
+func (s *Server) finish(r *Run, res *agent.Result, err error, f func(*counters)) {
+	s.update(r, func() {
+		r.State, r.Finished = done, time.Now().UTC()
+		if res != nil {
+			r.Cost, r.Answer = res.CostUSD, report.Headline(res.Diagnosis)
+		}
+		if err != nil {
+			r.State, r.Error = failed, redact.Text(err.Error())
+		}
+		f(&s.metrics)
+	})
+	s.cfg.Log.Info("investigation finished", "id", r.ID, "state", r.State, "answer", r.Answer, "err", r.Error)
+}
+
+func (s *Server) update(r *Run, f func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	f()
+	if err := saveRun(s.cfg.Dir, r); err != nil {
+		s.cfg.Log.Error("save run", "id", r.ID, "err", err)
+	}
+}
+
+func (s *Server) count(f func(*counters)) {
+	s.mu.Lock()
+	f(&s.metrics)
+	s.mu.Unlock()
+}
+
+func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	rows := make([]report.Row, 0, len(s.runs))
+	for _, r := range s.runs {
+		rows = append(rows, report.Row{ID: r.ID, Title: r.Title, State: r.State, Answer: r.Answer, Started: r.Created, Error: r.Error})
+	}
+	s.mu.Unlock()
+	sort.Slice(rows, func(i, j int) bool { return rows[i].ID > rows[j].ID })
+	rows = rows[:min(len(rows), 200)]
+	var b bytes.Buffer
+	if err := report.Index(&b, rows); err != nil {
+		s.cfg.Log.Error("render index", "err", err)
+		http.Error(w, "could not render the page", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	_, _ = w.Write(b.Bytes())
+}
+
+func (s *Server) file(name, contentType string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		run, ok := s.runs[r.PathValue("id")] // a known ID is a safe path
+		ok = ok && run.State == done
+		s.mu.Unlock()
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		data, err := readFile(s.cfg.Dir, run.ID, name)
+		if err != nil {
+			s.cfg.Log.Error("read result", "id", run.ID, "err", err)
+			http.Error(w, "could not read the result", http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", contentType)
+		_, _ = w.Write(data) // #nosec G705 -- rendered by html/template, or JSON
+	}
+}
+
+func (s *Server) serveMetrics(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	m, waiting, cost := s.metrics, len(s.queue), s.spent()
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	p := func(kind, name, help string, v any) {
+		base, _, _ := strings.Cut(name, "{")
+		if help != "" {
+			_, _ = fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n", base, help, base, kind)
+		}
+		_, _ = fmt.Fprintf(w, "%s %v\n", name, v)
+	}
+	p("counter", "incident_agent_webhooks_total", "Notifications received.", m.webhooks)
+	p("counter", "incident_agent_webhooks_rejected_total", "Notifications refused because the queue was full.", m.rejected)
+	p("counter", "incident_agent_webhooks_duplicate_total", "Notifications for an alert group that was already investigated.", m.duplicates)
+	p("counter", `incident_agent_investigations_total{outcome="found"}`, "Finished investigations.", m.found)
+	p("counter", `incident_agent_investigations_total{outcome="insufficient"}`, "", m.insufficient)
+	p("counter", `incident_agent_investigations_total{outcome="failed"}`, "", m.failed)
+	p("counter", `incident_agent_investigations_total{outcome="over_budget"}`, "", m.overBudget)
+	p("counter", "incident_agent_slack_errors_total", "Messages that could not be sent.", m.slackErrors)
+	p("gauge", "incident_agent_queue_length", "Investigations waiting.", waiting)
+	p("gauge", "incident_agent_cost_24h_usd", "Model cost of the last 24 hours at list price.", cost)
+}
