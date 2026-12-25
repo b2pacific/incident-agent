@@ -34,7 +34,7 @@ func TestRunResumesAndReports(t *testing.T) {
 	p := Plan{Data: data, Out: out, Variant: "v", Scenarios: []int{1, 2}, Repeats: 2, Investigate: func(context.Context, telemetry.Sources) (*agent.Result, error) {
 		calls++
 		if calls == 2 {
-			return nil, errors.New("network")
+			return &agent.Result{Turns: 8, CostUSD: 3, CostKnown: true}, errors.New("network")
 		}
 		return &agent.Result{Turns: 4, CostUSD: 1, CostKnown: true, Diagnosis: agent.Diagnosis{Outcome: agent.Found, Causes: []agent.Cause{{Entity: fixture.Cause}}}}, nil
 	}}
@@ -42,8 +42,8 @@ func TestRunResumesAndReports(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines, _, err := Report(data, out)
-	if err != nil || len(lines) != 2 || lines[0].Split != "dev" || lines[0].Score != 0.5 || lines[0].Errors != 1 || lines[1].Score != 1 {
-		t.Fatalf("lines = %+v, %v; want the failed run to score 0", lines, err)
+	if err != nil || len(lines) != 2 || lines[0].Split != "dev" || lines[0].Score != 0.5 || lines[0].Errors != 1 || lines[0].NoAnswer != 0 || lines[0].Cost != 2 || lines[1].Score != 1 {
+		t.Fatalf("lines = %+v, %v; want the failed run to score 0, keep its cost and not count as no answer", lines, err)
 	}
 	if err := Run(context.Background(), p); err != nil || calls != 5 {
 		t.Errorf("calls = %d, %v; want only the failed run repeated", calls, err)

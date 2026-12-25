@@ -69,8 +69,9 @@ func Run(ctx context.Context, p Plan) error {
 			if err != nil {
 				rec.Error, note = err.Error(), "failed: "+err.Error()
 			} else {
-				rec.Result, note = res, res.Diagnosis.Outcome
+				note = res.Diagnosis.Outcome
 			}
+			rec.Result = res // a failed run still cost something
 			// Only now, after the agent is done, is the truth opened.
 			if rec.Visible, err = visible(ctx, p.Data, n, src); err != nil {
 				return err
@@ -165,6 +166,7 @@ type Line struct {
 	CostKnown            bool
 	Visible              int     // scenarios whose cause was recorded
 	VisibleScore         float64 // mean score of those
+	measured             int     // runs with a known cost
 	perScenario          map[int][]float64
 	visible              map[int][]float64
 }
@@ -203,7 +205,7 @@ func Report(data, out string) ([]Line, []Detail, error) {
 			lines[r.Variant+"/"+split] = l
 		}
 		var named []telemetry.Entity
-		if r.Result != nil {
+		if r.Error == "" && r.Result != nil {
 			for _, c := range r.Result.Diagnosis.Causes {
 				e, err := telemetry.ParseEntity(c.Entity)
 				if err != nil {
@@ -211,12 +213,17 @@ func Report(data, out string) ([]Line, []Detail, error) {
 				}
 				named = append(named, e)
 			}
+		} else {
+			l.Errors++
+		}
+		if r.Result != nil {
+			l.measured++
 			l.Cost += r.Result.CostUSD
 			l.Turns += float64(r.Result.Turns)
 			l.Minutes += r.Result.Seconds / 60
 			l.CostKnown = l.CostKnown && r.Result.CostKnown
 		} else {
-			l.Errors++
+			l.CostKnown = false
 		}
 		s := truth.Score(named) // a failed run named nothing and scores 0
 		details = append(details, Detail{*r, s})
@@ -231,7 +238,7 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		if len(s.False) > 0 {
 			l.Accused++
 		}
-		if s.NoAnswer {
+		if s.NoAnswer && r.Error == "" {
 			l.NoAnswer++
 		}
 	}
@@ -247,7 +254,7 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		for _, v := range []*float64{&l.FoundAll, &l.Accused, &l.NoAnswer} {
 			*v /= n
 		}
-		if ok := float64(l.Runs - l.Errors); ok > 0 {
+		if ok := float64(l.measured); ok > 0 {
 			l.Cost, l.Turns, l.Minutes = l.Cost/ok, l.Turns/ok, l.Minutes/ok
 		}
 		l.Scenarios = len(l.perScenario)
@@ -303,7 +310,7 @@ func Markdown(lines []Line, details []Detail) string {
 		if l.Visible > 0 {
 			seen = fmt.Sprintf("%s of %d scenarios", pct(l.VisibleScore), l.Visible)
 		}
-		cost := "no list price"
+		cost := "unknown"
 		if l.CostKnown {
 			cost = fmt.Sprintf("$%.2f", l.Cost)
 		}
