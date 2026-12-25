@@ -1,0 +1,4 @@
+{{template "head"}}<title>Investigations</title><meta http-equiv="refresh" content="15"></head><body><h1>Investigations</h1>
+{{if .}}<div class="scroll"><table><tr><th>Started</th><th>Incident</th><th>State</th><th>Answer</th></tr>
+{{range .}}<tr><td>{{clock .Started}}</td><td>{{if eq .State "done"}}<a href="/investigations/{{.ID}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</td><td class="{{.State}}">{{.State}}</td><td>{{if .Error}}{{.Error}}{{else}}{{.Answer}}{{end}}</td></tr>{{end}}</table></div>
+{{else}}<p>None yet. One starts when Alertmanager sends a firing alert to <code>/webhook/alertmanager</code>.</p>{{end}}</body></html>
