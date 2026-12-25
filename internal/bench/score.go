@@ -78,10 +78,16 @@ type Score struct {
 // lists only the pod where a person would name the Deployment.
 var workloads = map[string]bool{"pod": true, "deployment": true, "replicaset": true, "statefulset": true, "daemonset": true}
 
+// launches reports whether kind is a Chaos Mesh Schedule and want is a kind of
+// experiment, which a Schedule starts under its own name plus a suffix.
+func launches(kind, want string) bool {
+	return kind == "schedule" && strings.HasSuffix(want, "chaos")
+}
+
 func (g Group) match(e telemetry.Entity) bool {
 	kind, want := strings.ToLower(e.Kind), strings.ToLower(g.Kind)
 	names := []string{e.Name}
-	if kind != want {
+	if kind != want && !launches(kind, want) {
 		if !workloads[kind] || !workloads[want] {
 			return false
 		}

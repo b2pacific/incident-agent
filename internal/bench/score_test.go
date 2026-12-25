@@ -59,6 +59,30 @@ func TestParseTruthNeedsARootCause(t *testing.T) {
 	}
 }
 
+func TestScheduleStandsForItsExperiments(t *testing.T) {
+	tr, err := ParseTruth([]byte(`groups: [{id: j, kind: JVMChaos, namespace: chaos, filter: [ad-jvm], root_cause: true}, {id: p, kind: Pod, namespace: chaos, filter: ["db-.*"]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]float64{
+		"chaos/Schedule/ad-jvm":       1,
+		"chaos/JVMChaos/ad-jvm-x1":    1,
+		"chaos/Schedule/cart-abort":   0, // another experiment
+		"other/Schedule/ad-jvm":       0,
+		"chaos/Schedule/db-1":         0,
+		"chaos/Deployment/ad-jvm":     0,
+		"chaos/NetworkChaos/ad-jvm-1": 0, // another kind of experiment
+	} {
+		e, err := telemetry.ParseEntity(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s := tr.Score([]telemetry.Entity{e}); s.Value != want {
+			t.Errorf("%s: %+v, want %v", name, s, want)
+		}
+	}
+}
+
 func TestVisible(t *testing.T) {
 	tr, err := ParseTruth([]byte(`groups: [{id: n, kind: Namespace, name: shop, namespace: shop, root_cause: true}, {id: c, kind: HTTPChaos, filter: [abort], root_cause: true}]`))
 	if err != nil {

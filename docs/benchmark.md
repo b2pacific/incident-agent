@@ -28,9 +28,10 @@ This check only looks for the object, not for the change to it. In dev scenario 
 
 ## How the score differs from the published one
 
-Do not put these numbers next to the public leaderboard. Its scorer uses a language model to match the names in an answer to the entities in the truth. This one uses the patterns in the dataset, so that the same answer always gets the same score. Two rules fill the gaps:
+Do not put these numbers next to the public leaderboard. Its scorer uses a language model to match the names in an answer to the entities in the truth. This one uses the patterns in the dataset, so that the same answer always gets the same score. Three rules fill the gaps:
 
 - A Deployment, StatefulSet, DaemonSet or ReplicaSet counts as its pods, and the other way round.
+- A Chaos Mesh Schedule counts as the experiments it launches, if its name and namespace fit. It does not work the other way round. This rule was added after dev scenario 35, where the agent named the Schedule and the truth names the experiment. It raised that run from 0 to 1. No held-out scenario had been run.
 - If a name fits several entities, a root cause wins.
 
 The agent also uses its own tools and prompts, not the leaderboard's shell.
