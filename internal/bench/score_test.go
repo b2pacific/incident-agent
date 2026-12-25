@@ -97,6 +97,19 @@ func TestVisible(t *testing.T) {
 	}
 }
 
+func TestPodPatternOnADeployment(t *testing.T) {
+	tr, err := ParseTruth([]byte(`groups: [{id: d, kind: Deployment, namespace: shop, filter: ["cart-.*"], root_cause: true}, {id: h, kind: HorizontalPodAutoscaler, namespace: shop, filter: ["*.*"], root_cause: true}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hpa := telemetry.Entity{Namespace: "shop", Kind: "HorizontalPodAutoscaler", Name: "cart"}
+	for name, want := range map[string]float64{"cart": 1, "db": 0} {
+		if s := tr.Score([]telemetry.Entity{hpa, {Namespace: "shop", Kind: "Deployment", Name: name}}); s.Value != want {
+			t.Errorf("%s: %+v, want %v", name, s, want)
+		}
+	}
+}
+
 func TestShellPatterns(t *testing.T) {
 	tr, err := ParseTruth([]byte(`groups: [{id: a, kind: Pod, namespace: shop, filter: ["*"], root_cause: true}, {id: b, kind: Service, filter: ["*-db"], root_cause: true}]`))
 	if err != nil {

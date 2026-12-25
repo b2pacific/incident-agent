@@ -64,11 +64,12 @@ func ParseTruth(data []byte) (*Truth, error) {
 }
 
 // compile reads a pattern of the dataset. Most are regular expressions, but a
-// few are shell patterns such as "*".
+// few are shell patterns such as "*" and "*.*", which both mean any name.
 func compile(p string) (*regexp.Regexp, error) {
 	if re, err := regexp.Compile(p); err == nil {
 		return re, nil
 	}
+	p = strings.ReplaceAll(p, "*.*", "*")
 	return regexp.Compile("^" + strings.ReplaceAll(regexp.QuoteMeta(p), `\*`, ".*") + "$")
 }
 
@@ -100,7 +101,11 @@ func (g Group) match(e telemetry.Entity) bool {
 		if !workloads[kind] || !workloads[want] {
 			return false
 		}
-		names = append(names, e.Name+"-0") // as if it were one of its pods
+	}
+	if workloads[kind] && kind != "pod" {
+		// As if it were one of its pods. Some patterns for a Deployment are
+		// written for the names of its pods too.
+		names = append(names, e.Name+"-0")
 	}
 	if g.Namespace != "" && !strings.EqualFold(g.Namespace, e.Namespace) && e.Namespace != telemetry.ClusterScope {
 		return false
