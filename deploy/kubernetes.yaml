@@ -1,0 +1,77 @@
+# Runs incident-agent in a cluster. The role can read workloads, configuration
+# and events. It cannot read Secrets, change anything, or open a shell.
+# Create the secret first:
+#   kubectl -n incident-agent create secret generic incident-agent \
+#     --from-literal=INCIDENT_AGENT_TOKEN=$(openssl rand -hex 24) --from-literal=ANTHROPIC_API_KEY=...
+apiVersion: v1
+kind: Namespace
+metadata: {name: incident-agent}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: incident-agent, namespace: incident-agent}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: incident-agent}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps, events, limitranges, namespaces, nodes, persistentvolumeclaims, persistentvolumes, pods, replicationcontrollers, resourcequotas, serviceaccounts, services]
+    verbs: [list]
+  - apiGroups: [apps, autoscaling, batch, networking.k8s.io, policy]
+    resources: ["*"]
+    verbs: [list]
+  # Add the groups of your operators here, such as chaos-mesh.org or argoproj.io.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: incident-agent}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: incident-agent}
+subjects: [{kind: ServiceAccount, name: incident-agent, namespace: incident-agent}]
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: incident-agent, namespace: incident-agent}
+data:
+  config.yaml: |
+    kubernetes: {}
+    prometheus: {url: "http://prometheus.monitoring:9090"}
+    loki: {url: "http://loki.monitoring:3100"}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: incident-agent, namespace: incident-agent}
+spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: incident-agent, namespace: incident-agent}
+spec:
+  replicas: 1 # the queue is in memory and results are on one disk
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: incident-agent}}
+  template:
+    metadata: {labels: {app: incident-agent}}
+    spec:
+      serviceAccountName: incident-agent
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: incident-agent
+          image: incident-agent:latest # build it with docker build .
+          args: [serve, -config, /etc/incident-agent/config.yaml, -addr, "0.0.0.0:8080", -dir, /data]
+          envFrom: [{secretRef: {name: incident-agent}}]
+          ports: [{containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: 8080}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {memory: 1Gi}}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/incident-agent, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: config, configMap: {name: incident-agent}}
+        - {name: data, persistentVolumeClaim: {claimName: incident-agent}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: incident-agent, namespace: incident-agent}
+spec: {selector: {app: incident-agent}, ports: [{port: 8080}]}
