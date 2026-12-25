@@ -219,7 +219,7 @@ func tool(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 var demoReplies string
 
 // demo runs the real loop, tools and checks over the synthetic incident. Only
-// the model's replies come from a recording.
+// the model's replies are scripted.
 func demo(ctx context.Context, args []string, stdout, stderr io.Writer) (err error) {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -244,6 +244,9 @@ func demo(ctx context.Context, args []string, stdout, stderr io.Writer) (err err
 		return err
 	}
 	src.Name = "Cart errors in the demo shop"
+	if _, err := io.WriteString(stderr, "The model's replies in this demo are scripted. The tools, the checks and the loop are real.\n\n"); err != nil {
+		return err
+	}
 	p, err := llm.Replay(strings.NewReader(demoReplies))
 	if err != nil {
 		return err
