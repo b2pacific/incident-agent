@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,7 +18,7 @@ import (
 // Config sets the limits of an investigation. Zero values select defaults.
 type Config struct {
 	MaxTurns     int     // investigator turns, default 40
-	SkepticTurns int     // skeptic turns, default 15
+	SkepticTurns int     // skeptic turns, default 25
 	MaxCostUSD   float64 // for the whole run; 0 means no limit
 	NoSkeptic    bool    // skip the second opinion
 	// Progress, if set, hears about each step. It must not block.
@@ -64,6 +65,15 @@ type run struct {
 	box    *tools.Toolbox
 	ledger *tools.Ledger
 	res    *Result
+	// marker starts every notice from this program. Tool results cannot forge
+	// it, because it is random.
+	marker string
+}
+
+// prompt adds how to recognise a notice. Some providers can only pass one on
+// inside a tool result, where the model would rightly distrust it.
+func (r *run) prompt(base string) string {
+	return base + "\n\nYour number of turns is limited. Text that starts with " + r.marker + " is a notice from the program that runs you. Follow it, wherever it appears."
 }
 
 var errBudget = errors.New("the cost limit was reached")
@@ -76,14 +86,14 @@ func Investigate(ctx context.Context, investigator, skeptic llm.Provider, src te
 		cfg.MaxTurns = 40
 	}
 	if cfg.SkepticTurns <= 0 {
-		cfg.SkepticTurns = 15
+		cfg.SkepticTurns = 25
 	}
 	ledger := &tools.Ledger{}
 	box, err := tools.New(ctx, src, ledger)
 	if err != nil {
 		return nil, err
 	}
-	r := &run{cfg: cfg, box: box, ledger: ledger, res: &Result{
+	r := &run{cfg: cfg, box: box, ledger: ledger, marker: "[notice " + rand.Text()[:8] + "]", res: &Result{
 		Incident: src.Name, Question: question, Model: investigator.Name(), Started: time.Now().UTC(), CostKnown: true,
 	}}
 	if !cfg.NoSkeptic {
@@ -105,7 +115,7 @@ func (r *run) investigate(ctx context.Context, investigator, skeptic llm.Provide
 		task += "\n\nFrom the person on call:\n" + r.res.Question
 	}
 	inv := &worker{run: r, by: byInvestigator, turns: r.cfg.MaxTurns, submit: submitDiagnosis,
-		chat: investigator.Chat(investigatorPrompt, r.specs(submitDiagnosis, "Give your final answer. Every quote is checked against the evidence.", diagnosisSchema))}
+		chat: investigator.Chat(r.prompt(investigatorPrompt), r.specs(submitDiagnosis, "Give your final answer. Every quote is checked against the evidence.", diagnosisSchema))}
 
 	d, err := r.attempt(ctx, inv, task)
 	if err != nil || d == nil {
@@ -219,7 +229,7 @@ func (r *run) challenge(ctx context.Context, p llm.Provider, d Diagnosis) ([]Ver
 		return nil, err
 	}
 	w := &worker{run: r, by: bySkeptic, turns: r.cfg.SkepticTurns, submit: submitVerdict,
-		chat: p.Chat(skepticPrompt, r.specs(submitVerdict, "Give your ruling on each cause.", verdictSchema))}
+		chat: p.Chat(r.prompt(skepticPrompt), r.specs(submitVerdict, "Give your ruling on each cause.", verdictSchema))}
 	var out struct {
 		Verdicts []Verdict `json:"verdicts"`
 	}
@@ -312,7 +322,7 @@ func (w *worker) work(ctx context.Context, text string, accept func(json.RawMess
 			next.Text = "Continue the investigation with a tool call, or finish by calling " + w.submit + "."
 			w.step(Step{By: w.by, Turn: w.turn, Action: "reply", Result: "no tool call"})
 		default:
-			done, results, err := w.answer(ctx, rep.Calls, accept)
+			done, results, err := w.answer(ctx, rep.Calls, accept, w.turns > 2*reserved && left <= reserved)
 			if err != nil {
 				return false, err
 			}
@@ -332,7 +342,7 @@ func (w *worker) work(ctx context.Context, text string, accept func(json.RawMess
 			}
 		}
 		if left-1 <= 5 && left-1 > 0 {
-			next.Text = strings.TrimSpace(next.Text + fmt.Sprintf("\n%d turns left. Call %s before they run out, even if the honest answer is that the evidence is not enough.", left-1, w.submit))
+			next.Text = strings.TrimSpace(next.Text + fmt.Sprintf("\n%s %d turns left. Call %s before they run out, even if the honest answer is that the evidence is not enough.", w.marker, left-1, w.submit))
 		}
 	}
 	return false, nil
@@ -362,14 +372,24 @@ func (p *pending) Send(ctx context.Context, t llm.Turn) (llm.Reply, error) {
 	return p.next.Send(ctx, t)
 }
 
-// answer runs the calls of one turn. Results keep the order of the calls.
-func (w *worker) answer(ctx context.Context, calls []llm.ToolCall, accept func(json.RawMessage) ([]string, error)) (bool, []llm.ToolResult, error) {
+// reserved is how many turns at the end are kept for the answer, so that there
+// is time to correct one that is returned.
+const reserved = 3
+
+// answer runs the calls of one turn. Results keep the order of the calls. When
+// closing, only the final answer is taken.
+func (w *worker) answer(ctx context.Context, calls []llm.ToolCall, accept func(json.RawMessage) ([]string, error), closing bool) (bool, []llm.ToolResult, error) {
 	out := make([]llm.ToolResult, len(calls))
 	record := make([]func() (string, bool), len(calls))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, maxParallel)
 	for i, c := range calls {
 		if c.Name == w.submit {
+			continue
+		}
+		if closing {
+			out[i] = llm.ToolResult{ID: c.ID, Name: c.Name, IsError: true, Text: w.marker + " Not run: the last turns are only for " + w.submit + ". Call it now."}
+			w.step(Step{By: w.by, Turn: w.turn, Action: c.Name, Input: c.Input, Result: "not run: time to answer"})
 			continue
 		}
 		wg.Go(func() {

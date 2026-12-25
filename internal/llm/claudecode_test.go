@@ -138,7 +138,7 @@ func TestClaudeCode(t *testing.T) {
 	}
 	first := r.CostUSD
 	r, err = c.Send(ctx, Turn{Results: results(r, "saw"), Text: "hurry"})
-	if err != nil || strings.Count(r.Text, "saw") != 2 || strings.Count(r.Text, "[from the operator] hurry") != 1 {
+	if err != nil || strings.Count(r.Text, "saw") != 2 || strings.Count(r.Text, "hurry") != 1 {
 		t.Fatalf("reply = %+v, %v", r, err)
 	}
 	if first+r.CostUSD != 1 || r.Usage.Output != 49 {

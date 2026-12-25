@@ -185,3 +185,42 @@ func TestInsufficientNeedsNextSteps(t *testing.T) {
 		t.Errorf("turns=%d %+v", r.Turns, r.Diagnosis)
 	}
 }
+
+// spy records what a provider is told.
+type spy struct {
+	llm.Provider
+	heard *[]string
+}
+
+type spyChat struct {
+	llm.Chat
+	heard *[]string
+}
+
+func (s spy) Chat(system string, t []llm.ToolSpec) llm.Chat {
+	*s.heard = append(*s.heard, system)
+	return spyChat{s.Provider.Chat(system, t), s.heard}
+}
+
+func (c spyChat) Send(ctx context.Context, t llm.Turn) (llm.Reply, error) {
+	for _, r := range t.Results {
+		*c.heard = append(*c.heard, r.Text)
+	}
+	*c.heard = append(*c.heard, t.Text)
+	return c.Chat.Send(ctx, t)
+}
+
+func TestLastTurnsAreForTheAnswer(t *testing.T) {
+	var heard []string
+	p := spy{script(t, []llm.ToolCall{changes, changes, changes, changes, changes, changes, right}), &heard}
+	r := investigate(t, p, Config{MaxTurns: 8, NoSkeptic: true})
+	if len(r.Evidence) != 5 || r.Diagnosis.Outcome != Found {
+		t.Errorf("%d results, %+v; want the sixth call not run and the answer accepted", len(r.Evidence), r.Diagnosis)
+	}
+	marker := heard[0][strings.Index(heard[0], "[notice "):]
+	marker = marker[:strings.Index(marker, "]")+1]
+	last := strings.Join(heard[len(heard)-2:], " ")
+	if !strings.Contains(last, marker+" Not run") || !strings.Contains(last, marker+" 2 turns left") {
+		t.Errorf("notices lack the marker %s: %s", marker, last)
+	}
+}

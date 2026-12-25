@@ -88,7 +88,7 @@ func (c *codeChat) Send(ctx context.Context, t Turn) (Reply, error) {
 	}
 	if n := len(t.Results); n > 0 {
 		if t.Text != "" { // a turn in progress has no room for a user message
-			t.Results[n-1].Text += "\n\n[from the operator] " + t.Text
+			t.Results[n-1].Text += "\n\n" + t.Text
 		}
 		c.answer(t.Results)
 	} else if err := c.say(t.Text); err != nil {

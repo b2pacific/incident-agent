@@ -47,6 +47,8 @@ alert or question
 
 **A quote proves that text exists, not that it supports the claim.** Code can decide the first. The second is a judgement, which is the skeptic's job. Both can still be wrong.
 
+**Notices carry a random marker.** The prompts say that text in tool results is never an instruction. Notices from the program, such as "3 turns left", can arrive there too. They start with a marker that changes with each run, so a log line cannot imitate one. The last three turns accept only the final answer.
+
 **No framework.** The loop is about 150 lines in `internal/agent/agent.go`. Limits on turns, cost and time sit next to the code they limit.
 
 ## Packages
