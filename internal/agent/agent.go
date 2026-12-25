@@ -63,7 +63,6 @@ type run struct {
 	cfg    Config
 	box    *tools.Toolbox
 	ledger *tools.Ledger
-	mu     sync.Mutex
 	res    *Result
 }
 
@@ -263,9 +262,7 @@ func (r *run) specs(submit, desc string, s schema) []llm.ToolSpec {
 
 func (r *run) step(s Step) {
 	s.At = time.Now().UTC()
-	r.mu.Lock()
 	r.res.Steps = append(r.res.Steps, s)
-	r.mu.Unlock()
 	if r.cfg.Progress != nil {
 		r.cfg.Progress(s)
 	}
@@ -350,6 +347,7 @@ func (p *pending) Send(ctx context.Context, t llm.Turn) (llm.Reply, error) {
 // answer runs the calls of one turn. Results keep the order of the calls.
 func (w *worker) answer(ctx context.Context, calls []llm.ToolCall, accept func(json.RawMessage) ([]string, error)) (bool, []llm.ToolResult, error) {
 	out := make([]llm.ToolResult, len(calls))
+	record := make([]func() (string, bool), len(calls))
 	var wg sync.WaitGroup
 	slots := make(chan struct{}, maxParallel)
 	for i, c := range calls {
@@ -359,12 +357,17 @@ func (w *worker) answer(ctx context.Context, calls []llm.ToolCall, accept func(j
 		wg.Go(func() {
 			slots <- struct{}{}
 			defer func() { <-slots }()
-			text, isErr := w.box.Call(ctx, w.by, c.Name, c.Input)
-			out[i] = llm.ToolResult{ID: c.ID, Name: c.Name, Text: text, IsError: isErr}
-			w.step(Step{By: w.by, Turn: w.turn, Action: c.Name, Input: c.Input, Result: outcome(text, isErr)})
+			record[i] = w.box.Start(ctx, w.by, c.Name, c.Input)
 		})
 	}
 	wg.Wait()
+	for i, c := range calls {
+		if record[i] != nil {
+			text, isErr := record[i]()
+			out[i] = llm.ToolResult{ID: c.ID, Name: c.Name, Text: text, IsError: isErr}
+			w.step(Step{By: w.by, Turn: w.turn, Action: c.Name, Input: c.Input, Result: outcome(text, isErr)})
+		}
+	}
 	if err := ctx.Err(); err != nil {
 		return false, nil, err
 	}

@@ -117,6 +117,14 @@ func (b *Toolbox) Timing() string {
 // Call runs a tool and records its result. The text is ready for the model. A
 // failed call is reported in the text and is not evidence.
 func (b *Toolbox) Call(ctx context.Context, by, name string, in json.RawMessage) (text string, isError bool) {
+	return b.Start(ctx, by, name, in)()
+}
+
+// Start runs a tool and returns a function that records the result. Calls that
+// run at the same time can so be recorded in a fixed order, which gives the
+// same evidence IDs every time a recorded investigation is replayed.
+func (b *Toolbox) Start(ctx context.Context, by, name string, in json.RawMessage) func() (text string, isError bool) {
+	fixed := func(s string, isErr bool) func() (string, bool) { return func() (string, bool) { return s, isErr } }
 	for _, t := range b.tools {
 		if t.Name != name {
 			continue
@@ -126,16 +134,18 @@ func (b *Toolbox) Call(ctx context.Context, by, name string, in json.RawMessage)
 		}
 		out, err := t.run(ctx, in)
 		if err != nil {
-			return redact.Text("Error: " + err.Error()), true
+			return fixed(redact.Text("Error: "+err.Error()), true)
 		}
 		out = clip(redact.Text(out), MaxOutput)
 		if name == "read_evidence" {
-			return out, false
+			return fixed(out, false)
 		}
-		e := b.ledger.Add(by, name, in, out)
-		return "[evidence " + e.ID + "]\n" + out, false
+		return func() (string, bool) {
+			e := b.ledger.Add(by, name, in, out)
+			return "[evidence " + e.ID + "]\n" + out, false
+		}
 	}
-	return fmt.Sprintf("Error: there is no tool named %q", name), true
+	return fixed(fmt.Sprintf("Error: there is no tool named %q", name), true)
 }
 
 // HasEntity reports whether an entity is known. Without an object inventory,
