@@ -35,7 +35,8 @@ jobs:
         with: { go-version-file: go.mod }
       - run: make vuln
 
-  # Breaks the demo shop for real and checks that the tools can see it.
+  # Breaks the demo shop for real and checks that the tools can see it. Then
+  # checks the Kubernetes source and its role against a real API server.
   live:
     runs-on: ubuntu-latest
     steps:
@@ -43,4 +44,5 @@ jobs:
       - uses: actions/setup-go@v7
         with: { go-version-file: go.mod }
       - run: ./deploy/demo/check.sh
+      - run: ./deploy/kubernetes-check.sh
       - run: docker build .
