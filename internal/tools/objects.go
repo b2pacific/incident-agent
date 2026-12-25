@@ -534,12 +534,11 @@ func (b *Toolbox) relatedObjects(ctx context.Context, raw json.RawMessage) (stri
 	}
 	// The labels of the pods this object runs, or of the pod itself.
 	labels := dig(self, "spec", "template", "metadata", "labels")
-	pod := dig(self, "spec", "template", "spec")
 	if e.Kind == "Pod" {
-		labels, pod = dig(self, "metadata", "labels"), self["spec"]
+		labels = dig(self, "metadata", "labels")
 	}
 	refs := map[string]bool{}
-	references(pod, refs)
+	references(podSpec(e.Kind, self), refs)
 	lines := []string{}
 	add := func(rel string, o telemetry.Object, m manifest) {
 		lines = append(lines, fmt.Sprintf("%s %s %s", rel, o.Entity, status(m)))
@@ -558,6 +557,13 @@ func (b *Toolbox) relatedObjects(ctx context.Context, raw json.RawMessage) (stri
 		for _, r := range list(dig(m, "metadata", "ownerReferences")) {
 			if text(dig(r, "kind")) == e.Kind && text(dig(r, "name")) == e.Name {
 				add("owns", o, m)
+			}
+		}
+		if configLike[e.Kind] && dig(m, "metadata", "ownerReferences") == nil { // pods follow from their owner
+			used := map[string]bool{}
+			references(podSpec(o.Entity.Kind, m), used)
+			if used[e.Kind+"/"+e.Name] {
+				add("used by", o, m)
 			}
 		}
 		switch o.Entity.Kind {
@@ -589,6 +595,19 @@ func (b *Toolbox) relatedObjects(ctx context.Context, raw json.RawMessage) (stri
 		return "No related objects.\n", nil
 	}
 	return e.String() + "\n" + strings.Join(lines, "\n") + "\n", nil
+}
+
+// configLike are kinds that pods use but that do not name the pods.
+var configLike = map[string]bool{"ConfigMap": true, "Secret": true, "PersistentVolumeClaim": true, "ServiceAccount": true}
+
+func podSpec(kind string, m manifest) any {
+	switch kind {
+	case "Pod":
+		return m["spec"]
+	case "CronJob":
+		return dig(m, "spec", "jobTemplate", "spec", "template", "spec")
+	}
+	return dig(m, "spec", "template", "spec")
 }
 
 // matches reports whether a non-empty selector is satisfied by labels.

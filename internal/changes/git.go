@@ -40,8 +40,9 @@ func Open(dirs []string) (*Git, error) {
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	// A repository's own settings must not run programs.
-	args = append([]string{"-C", dir, "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "--no-pager"}, args...)
+	// A repository's own settings must not run programs. The operator chose the
+	// directory, so it may belong to another user, as mounted volumes often do.
+	args = append([]string{"-C", dir, "-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "--no-pager"}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed program, checked arguments
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut

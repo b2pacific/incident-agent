@@ -42,6 +42,7 @@ func TestToolsFindTheStory(t *testing.T) {
 		{"list_objects", `{"kind":"Deployment"}`, "shop/Deployment/cart"},
 		{"related_objects", `{"entity":"shop/Deployment/cart"}`, "uses shop/ConfigMap/cart-config"},
 		{"related_objects", `{"entity":"shop/Deployment/cart"}`, "exposed by shop/Service/cart"},
+		{"related_objects", `{"entity":"shop/ConfigMap/cart-config"}`, "used by shop/Deployment/cart"},
 		{"get_object", `{"entity":"shop/ConfigMap/cart-config"}`, "data.DB_POOL_SIZE: 2"},
 		{"search_logs", `{"min_severity":"error"}`, "ERROR cart before=0 after=138"},
 		{"search_logs", `{"service":"cart","raw":true}`, "pool exhausted"},
