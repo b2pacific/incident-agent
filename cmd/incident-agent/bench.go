@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -99,7 +100,7 @@ func scenarios(s string) ([]int, error) {
 	var out []int
 	switch s {
 	case "all", "dev", "held-out":
-		for n := 1; n <= bench.Scenarios; n++ {
+		for _, n := range bench.Scenarios {
 			if s == "all" || bench.DevSplit[n] == (s == "dev") {
 				out = append(out, n)
 			}
@@ -108,8 +109,8 @@ func scenarios(s string) ([]int, error) {
 	}
 	for _, f := range strings.Split(s, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(f))
-		if err != nil || n < 1 || n > bench.Scenarios {
-			return nil, fmt.Errorf("scenario %q is not a number from 1 to %d", f, bench.Scenarios)
+		if err != nil || !slices.Contains(bench.Scenarios, n) {
+			return nil, fmt.Errorf("scenario %q is not one of %v", f, bench.Scenarios)
 		}
 		out = append(out, n)
 	}

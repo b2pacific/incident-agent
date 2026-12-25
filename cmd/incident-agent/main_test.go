@@ -49,12 +49,20 @@ func TestToolByHand(t *testing.T) {
 }
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{{"nope"}, {"investigate"}, {"investigate", "-snapshot", "a", "-config", "b"}, {"serve"}, {"bench"}, {"bench", "nope"}, {"bench", "fetch", "-scenarios", "41"}, {"bench", "report", "-out", t.TempDir()}} {
+	for _, args := range [][]string{{"nope"}, {"investigate"}, {"investigate", "-snapshot", "a", "-config", "b"}, {"serve"}, {"bench"}, {"bench", "nope"}, {"bench", "fetch", "-scenarios", "10"}, {"bench", "report", "-out", t.TempDir()}} {
 		if _, _, err := run(t, args...); err == nil {
 			t.Errorf("%v succeeded", args)
 		}
 	}
 	if out, _, err := run(t); err != nil || !strings.Contains(out, "Usage") {
 		t.Errorf("no arguments: %v %s", err, out)
+	}
+}
+
+func TestScenarioSplits(t *testing.T) {
+	for split, want := range map[string]int{"dev": 7, "held-out": 33, "all": 40, "3,105": 2} {
+		if got, err := scenarios(split); err != nil || len(got) != want {
+			t.Errorf("%s: %v, %v; want %d", split, got, err, want)
+		}
 	}
 }

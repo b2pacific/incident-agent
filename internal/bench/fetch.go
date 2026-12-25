@@ -21,8 +21,11 @@ var Hub = "https://huggingface.co"
 
 const dataset = "ArtificialAnalysis/ITBench-AA"
 
-// Scenarios is how many public scenarios the dataset has.
-const Scenarios = 40
+// Scenarios are the numbers of the public scenarios. They have gaps.
+var Scenarios = []int{
+	1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+	26, 27, 29, 31, 33, 34, 35, 37, 38, 40, 80, 81, 83, 91, 102, 105,
+}
 
 // DevSplit was used while building the agent. All other scenarios are held
 // out: their answers were not looked at, so they measure something.
