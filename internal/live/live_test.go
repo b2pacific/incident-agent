@@ -1,0 +1,108 @@
+package live
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/b2pacific/incident-agent/internal/telemetry"
+)
+
+var (
+	t0  = time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)
+	win = telemetry.Window{Start: t0, End: t0.Add(30 * time.Minute)}
+)
+
+func serve(t *testing.T, h http.HandlerFunc) Endpoint {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.Header.Get("X-Tenant") != "a" {
+			t.Errorf("%s with headers %v; want a GET with the configured header", r.Method, r.Header)
+		}
+		h(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	return Endpoint{URL: srv.URL + "/", Headers: map[string]string{"X-Tenant": "a"}}
+}
+
+func TestPrometheus(t *testing.T) {
+	var queries []string
+	p := Prometheus{serve(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		queries = append(queries, q)
+		at := t0.Unix()
+		switch {
+		case r.URL.Path == "/api/v1/rules":
+			fmt.Fprint(w, `{"data":{"groups":[{"rules":[{"name":"Err","query":"x > 1","annotations":{"summary":"too many"}}]}]}}`)
+		case strings.HasPrefix(q, "ALERTS"): // firing, quiet for ten minutes, firing again until the end
+			fmt.Fprintf(w, `{"data":{"result":[{"metric":{"__name__":"ALERTS","alertname":"Err","alertstate":"firing"},"values":[[%d,"1"],[%d,"1"],[%d,"1"]]}]}}`, at, at+15, at+1800)
+		default:
+			fmt.Fprintf(w, `{"data":{"result":[{"metric":{"__name__":"mem","pod":"cart-1"},"values":[[%d.5,"1.5"],[%d,"NaN"]]}]}}`, at, at+15)
+		}
+	})}
+	s, err := p.Metrics(context.Background(), telemetry.MetricQuery{Window: win, Target: "cart.1", Metric: "mem"})
+	if err != nil || len(s) != 1 || s[0].Metric != "mem" || len(s[0].Points) != 1 || s[0].Points[0].Value != 1.5 {
+		t.Errorf("series = %+v, %v; want one, found once for each label", s, err)
+	}
+	if !strings.Contains(queries[0], `pod=~"(?i).*cart\\.1.*"`) {
+		t.Errorf("the target is not escaped: %s", queries[0])
+	}
+	a, err := p.Alerts(context.Background(), win)
+	if err != nil || len(a) != 2 || a[0].State != "resolved" || a[1].State != "firing" || !strings.Contains(a[0].Annotations["description"], "too many") {
+		t.Errorf("alerts = %+v, %v; want two episodes", a, err)
+	}
+}
+
+func TestLoki(t *testing.T) {
+	var got []string
+	l := Loki{Endpoint: serve(t, func(w http.ResponseWriter, r *http.Request) {
+		got = append(got, r.URL.Query().Get("query"))
+		if len(got) == 1 {
+			fmt.Fprintf(w, `{"data":{"result":[{"stream":{"service_name":"cart","detected_level":"error"},"values":[["%d","boom"]]}]}}`, t0.UnixNano())
+			return
+		}
+		fmt.Fprint(w, `{"data":{"result":[]}}`)
+	})}
+	lines, partial, err := l.Logs(context.Background(), telemetry.LogQuery{Window: win, Service: `ca"rt`, Contains: "a.b", MinSeverity: "error"})
+	if err != nil || partial || len(lines) != 1 || lines[0].Body != "boom" || lines[0].Service != "cart" || lines[0].Severity != "error" {
+		t.Errorf("lines = %+v, %v, %v", lines, partial, err)
+	}
+	if len(got) != lokiSlices || !strings.HasPrefix(got[0], `{service_name="ca\"rt"} |~ "(?i)a\\.b" | detected_level=~`) {
+		t.Errorf("queries = %q", got)
+	}
+	lines, partial, err = Loki{Endpoint: serve(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"data":{"result":[{"stream":{},"values":[["%d","x"]]}]}}`, t0.UnixNano())
+	})}.Logs(context.Background(), telemetry.LogQuery{Window: win, Limit: 1})
+	if err != nil || !partial || len(lines) != 1 {
+		t.Errorf("a full page must be reported as partial: %v %v %v", lines, partial, err)
+	}
+}
+
+func TestJaeger(t *testing.T) {
+	j := Jaeger{serve(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/services" {
+			fmt.Fprint(w, `{"data":["cart","frontend"]}`)
+			return
+		}
+		fmt.Fprintf(w, `{"data":[{"spans":[{"traceID":"t","spanID":"b","operationName":"get","startTime":%d,"duration":2000,"processID":"p","references":[{"refType":"CHILD_OF","spanID":"a"}],
+			"tags":[{"key":"span.kind","value":"server"},{"key":"error","value":true},{"key":"otel.status_description","value":"pool"},{"key":"http.status_code","value":503}]}],"processes":{"p":{"serviceName":"cart"}}}]}`, t0.UnixMicro())
+	})}
+	s, partial, err := j.Spans(context.Background(), telemetry.SpanQuery{Window: win})
+	if err != nil || partial || len(s) != 1 {
+		t.Fatalf("spans = %+v, %v, %v; want one after removing duplicates", s, partial, err)
+	}
+	if x := s[0]; !x.Error || x.ParentID != "a" || x.Service != "cart" || x.StatusMessage != "pool" || x.Peer != "http.status_code=503" || x.Duration != 2*time.Millisecond {
+		t.Errorf("span = %+v", x)
+	}
+}
+
+func TestErrorsNameTheBackend(t *testing.T) {
+	e := serve(t, func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "bad query", http.StatusBadRequest) })
+	if _, err := (Prometheus{e}).PromQL(context.Background(), win, "("); err == nil || !strings.Contains(err.Error(), "prometheus") || !strings.Contains(err.Error(), "bad query") {
+		t.Errorf("err = %v", err)
+	}
+}
