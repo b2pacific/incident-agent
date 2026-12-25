@@ -45,7 +45,7 @@ func TestToolsFindTheStory(t *testing.T) {
 		{"related_objects", `{"entity":"shop/ConfigMap/cart-config"}`, "used by shop/Deployment/cart"},
 		{"get_object", `{"entity":"shop/ConfigMap/cart-config"}`, "data.DB_POOL_SIZE: 2"},
 		{"list_alerts", `{}`, "before and after 2026-01-15T10:02:00Z"},
-		{"object_changes", `{"start":"10:07"}`, "leave out start"},
+		{"object_changes", `{"start":"10:15"}`, "9 earlier and 0 later changes are outside this period"},
 		{"object_changes", `{}`, "between 2026-01-15T10:00:00Z and 2026-01-15T10:10:00Z EDITED shop/ConfigMap/cart-config"},
 		{"search_logs", `{"min_severity":"error"}`, "ERROR cart before=0 after=138"},
 		{"search_logs", `{"service":"cart","raw":true}`, "pool exhausted"},

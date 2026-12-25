@@ -156,6 +156,10 @@ func (b *Toolbox) HasEntity(ctx context.Context, e telemetry.Entity) (bool, erro
 		if ns == telemetry.ClusterScope {
 			ns = ""
 		}
+		if strings.EqualFold(e.Kind, "Namespace") { // recordings often lack the namespace itself
+			objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: e.Name})
+			return len(objs) > 0, err
+		}
 		objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Kind: e.Kind, Name: e.Name, Exact: true})
 		if err != nil {
 			return false, err

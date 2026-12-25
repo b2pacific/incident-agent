@@ -284,7 +284,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		}
 	}
 	var changes []change
-	earlier := 0
+	earlier, later := 0, 0
 	for _, k := range sortedKeys(versions) {
 		cs, err := diffVersions(k, versions[k], in.IncludeStatus)
 		if err != nil {
@@ -300,12 +300,14 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 				changes = append(changes, c)
 			} else if c.at.Before(w.Start) {
 				earlier++
+			} else {
+				later++
 			}
 		}
 	}
 	hint := ""
-	if earlier > 0 && !w.Start.Before(b.healthy) {
-		hint = fmt.Sprintf("%d earlier changes are outside this period. A cause comes before the first alert, so look there too: leave out start.\n", earlier)
+	if earlier+later > 0 {
+		hint = fmt.Sprintf("%d earlier and %d later changes are outside this period. Leave out start and end to see them.\n", earlier, later)
 	}
 	if len(changes) == 0 {
 		return "No creations, deletions or edits in this period.\n" + hint, nil
