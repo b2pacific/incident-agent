@@ -18,6 +18,8 @@ An interrupted run continues where it stopped. Finished runs are never repeated,
 
 **Missing causes.** Some recordings do not contain the object that caused the incident. In dev scenarios 26 and 27 its name appears in no file. The honest answer there is "insufficient evidence", which scores 0. The report therefore has a second score, for the scenarios whose causes were recorded.
 
+This check only looks for the object, not for the change to it. In dev scenario 3 the truth is a feature flag that was switched on in `flagd-config`, but every recorded version of that object shows the flag off. Read the details of a wrong answer before you blame the agent.
+
 **Failures count.** A run that crashes or times out scores 0 and is listed.
 
 **Two splits.** Scenarios 1, 3, 26, 27, 35, 37 and 40 are the dev split, used while building the tools. The other 33 are held out. Their answers were not read during development. Quote only the held-out score as a result. If you tune prompts or tools on it, it stops being held out.
