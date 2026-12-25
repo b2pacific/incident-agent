@@ -1,0 +1,60 @@
+package bench
+
+import (
+	"math"
+	"testing"
+
+	"github.com/b2pacific/incident-agent/internal/telemetry"
+)
+
+const truth = `
+spec:
+  groups:
+    - {id: cfg, kind: ConfigMap, namespace: shop, filter: ["cart-config"], root_cause: true}
+    - {id: pol, kind: NetworkPolicy, namespace: shop, filter: ["deny"], root_cause: true}
+    - {id: cart-pod, kind: Pod, namespace: shop, filter: ["cart-.*"]}
+    - {id: cart-svc, kind: Service, namespace: shop, filter: ["cart\\b"]}
+    - {id: gen-pod, kind: Pod, namespace: shop, filter: ["gen-.*"]}
+  aliases:
+    - [cart-pod, cart-svc]
+`
+
+func TestScore(t *testing.T) {
+	tr, err := ParseTruth([]byte(truth))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, pol := "shop/ConfigMap/cart-config", "shop/NetworkPolicy/deny-all"
+	for _, c := range []struct {
+		name  string
+		named []string
+		want  float64
+		wrong int
+	}{
+		{"nothing", nil, 0, 0},
+		{"one of two causes", []string{cfg}, 0, 0},
+		{"both", []string{cfg, pol}, 1, 0},
+		{"both and an alias pair of symptoms", []string{cfg, pol, "shop/Pod/cart-1", "shop/Service/cart"}, 2.0 / 3, 1},
+		{"both and an unknown entity", []string{cfg, pol, "shop/Pod/db-1"}, 2.0 / 3, 1},
+		{"wrong namespace", []string{"other/ConfigMap/cart-config", pol}, 0, 1},
+		{"a Deployment stands for its pods", []string{cfg, pol, "shop/Deployment/cart", "shop/Pod/cart-1"}, 2.0 / 3, 1},
+	} {
+		var es []telemetry.Entity
+		for _, n := range c.named {
+			e, err := telemetry.ParseEntity(n)
+			if err != nil {
+				t.Fatal(err)
+			}
+			es = append(es, e)
+		}
+		if s := tr.Score(es); math.Abs(s.Value-c.want) > 1e-9 || len(s.False) != c.wrong || s.NoAnswer != (len(es) == 0) {
+			t.Errorf("%s: %+v, want %v with %d false", c.name, s, c.want, c.wrong)
+		}
+	}
+}
+
+func TestParseTruthNeedsARootCause(t *testing.T) {
+	if _, err := ParseTruth([]byte("groups: [{id: a, kind: Pod, filter: [x]}]")); err == nil {
+		t.Error("a truth without a root cause was accepted")
+	}
+}
