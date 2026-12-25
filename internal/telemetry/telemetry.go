@@ -86,6 +86,7 @@ type Span struct {
 	Duration                  time.Duration
 	Error                     bool
 	StatusMessage             string
+	Peer                      string // what a call was made to, when recorded
 }
 
 // Point is one metric sample.

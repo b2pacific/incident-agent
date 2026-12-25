@@ -355,7 +355,19 @@ func alertFileTime(path string) time.Time {
 
 func (s *Snapshot) loadEvents() ([]telemetry.Event, error) {
 	var out []telemetry.Event
+	seen := map[string]bool{}
+	var bad error
 	err := s.read(eventsFile, func(r row) {
+		if body := r.get("body"); body != "" { // older layout: the raw watch event
+			e, key, err := parseEvent([]byte(body))
+			if err != nil {
+				bad = err
+			} else if !seen[key] {
+				seen[key] = true
+				out = append(out, e)
+			}
+			return
+		}
 		if r.get("object_kind") == "" { // duplicates of the next row, without details
 			return
 		}
@@ -373,18 +385,82 @@ func (s *Snapshot) loadEvents() ([]telemetry.Event, error) {
 			Object: telemetry.Entity{Namespace: strings.Clone(r.get("object_namespace")), Kind: strings.Clone(r.get("object_kind")), Name: strings.Clone(r.get("object_name"))},
 		})
 	})
+	if err == nil && len(out) == 0 {
+		err = bad // some bad rows are tolerable; nothing but bad rows is not
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out, err
 }
 
+// parseEvent reads a watch event in the core/v1 or the events.k8s.io/v1 form.
+// The two describe the same event, so the key leaves the form out.
+func parseEvent(body []byte) (telemetry.Event, string, error) {
+	type ref struct{ Kind, Namespace, Name string }
+	var w struct {
+		Object struct {
+			Type, Reason, Message, Note string
+			Count, DeprecatedCount      int
+			InvolvedObject, Regarding   ref
+			LastTimestamp, EventTime    *time.Time
+			DeprecatedLastTimestamp     *time.Time
+			Metadata                    struct {
+				Name, ResourceVersion string
+				CreationTimestamp     time.Time
+			}
+		}
+	}
+	if err := json.Unmarshal(body, &w); err != nil {
+		return telemetry.Event{}, "", fmt.Errorf("event: %w", err)
+	}
+	o := w.Object
+	at := o.Metadata.CreationTimestamp
+	for _, t := range []*time.Time{o.EventTime, o.DeprecatedLastTimestamp, o.LastTimestamp} {
+		if t != nil && !t.IsZero() {
+			at = *t
+		}
+	}
+	r := o.InvolvedObject
+	if r.Kind == "" {
+		r = o.Regarding
+	}
+	return telemetry.Event{
+		Time: at.UTC(), Type: o.Type, Reason: o.Reason, Message: o.Message + o.Note, Count: max(1, o.Count, o.DeprecatedCount),
+		Object: telemetry.Entity{Namespace: r.Namespace, Kind: r.Kind, Name: r.Name},
+	}, o.Metadata.Name + "/" + o.Metadata.ResourceVersion, nil
+}
+
 func (s *Snapshot) loadObjects() ([]telemetry.Object, error) {
 	var out []telemetry.Object
+	var bad error
 	err := s.read(objectsFile, func(r row) {
-		out = append(out, telemetry.Object{
+		o := telemetry.Object{
 			Entity: telemetry.Entity{Namespace: strings.Clone(r.get("namespace")), Kind: strings.Clone(r.get("object_kind")), Name: strings.Clone(r.get("object_name"))},
 			Seen:   parseTime(r.get("timestamp")), Body: json.RawMessage(r.get("body")),
-		})
+		}
+		if o.Entity.Kind == "" { // older layout: only the body says what it is
+			var h struct {
+				Kind     string
+				Object   json.RawMessage
+				Metadata struct{ Namespace, Name string }
+			}
+			if err := json.Unmarshal(o.Body, &h); err != nil {
+				bad = fmt.Errorf("object: %w", err)
+				return
+			}
+			if h.Kind == "" && len(h.Object) > 0 { // wrapped in a watch event
+				o.Body = h.Object
+				if err := json.Unmarshal(o.Body, &h); err != nil {
+					bad = fmt.Errorf("object: %w", err)
+					return
+				}
+			}
+			o.Entity = telemetry.Entity{Namespace: h.Metadata.Namespace, Kind: h.Kind, Name: h.Metadata.Name}
+		}
+		out = append(out, o)
 	})
+	if err == nil && len(out) == 0 {
+		err = bad
+	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Seen.Before(out[j].Seen) })
 	return out, err
 }
@@ -393,31 +469,70 @@ func (s *Snapshot) loadLogs() ([]telemetry.LogLine, error) {
 	in := interner{}
 	var out []telemetry.LogLine
 	err := s.read(logsFile, func(r row) {
+		ns, pod, body := r.get("k8s_namespace"), r.get("k8s_pod_name"), r.get("body")
+		if res := r.get("resource_attributes"); res != "" {
+			ns, pod = tag(res, "k8s.namespace.name"), tag(res, "k8s.pod.name")
+			if ex := tag(r.get("log_attributes"), "exception.message"); ex != "" && !strings.Contains(body, ex) {
+				body += " | exception: " + ex
+			}
+		}
 		out = append(out, telemetry.LogLine{
 			Time: parseTime(r.get("timestamp")), Severity: in.of(r.get("severity_text")), Service: in.of(r.get("service_name")),
-			Namespace: in.of(r.get("k8s_namespace")), Pod: in.of(r.get("k8s_pod_name")), Body: strings.Clone(r.get("body")),
+			Namespace: in.of(ns), Pod: in.of(pod), Body: strings.Clone(body),
 		})
 	})
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out, err
 }
 
+// peerKeys are the span attributes that say what a call was made to.
+var peerKeys = []string{"server.address", "net.peer.name", "peer.service", "upstream_cluster", "db.system", "http.status_code", "http.response.status_code", "rpc.grpc.status_code"}
+
 func (s *Snapshot) loadSpans() ([]telemetry.Span, error) {
 	in := interner{}
 	var out []telemetry.Span
 	err := s.read(tracesFile, func(r row) {
-		ms, err := strconv.ParseFloat(r.get("duration_ms"), 64)
-		if err != nil {
-			ms = 0
+		var d time.Duration
+		if ns, err := strconv.ParseInt(r.get("duration"), 10, 64); err == nil {
+			d = time.Duration(ns)
+		} else if ms, err := strconv.ParseFloat(r.get("duration_ms"), 64); err == nil {
+			d = time.Duration(ms * float64(time.Millisecond))
 		}
-		out = append(out, telemetry.Span{
+		sp := telemetry.Span{
 			Time: parseTime(r.get("timestamp")), TraceID: in.of(r.get("trace_id")), SpanID: strings.Clone(r.get("span_id")), ParentID: strings.Clone(r.get("parent_span_id")),
 			Service: in.of(r.get("service_name")), Name: in.of(r.get("span_name")), Kind: in.of(r.get("span_kind")),
-			Duration: time.Duration(ms * float64(time.Millisecond)), Error: strings.EqualFold(r.get("status_code"), "error"), StatusMessage: in.of(r.get("status_message")),
-		})
+			Duration: d, Error: strings.EqualFold(strings.TrimPrefix(r.get("status_code"), "STATUS_CODE_"), "error"), StatusMessage: in.of(r.get("status_message")),
+		}
+		if attrs := r.get("span_attributes"); attrs != "" {
+			var peer []string
+			for _, k := range peerKeys {
+				if v := tag(attrs, k); v != "" {
+					peer = append(peer, k+"="+v)
+				}
+			}
+			sp.Peer = in.of(strings.Join(peer, " "))
+			if ex := tag(r.get("events.attributes"), "exception.message"); sp.Error && ex != "" && !strings.Contains(sp.StatusMessage, ex) {
+				sp.StatusMessage = in.of(strings.TrimSpace(sp.StatusMessage + " exception: " + ex))
+			}
+		}
+		out = append(out, sp)
 	})
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.Before(out[j].Time) })
 	return out, err
+}
+
+// tag finds one value in Python-dict text without parsing all of it, because
+// these files have millions of rows.
+func tag(s, key string) string {
+	_, rest, ok := strings.Cut(s, "'"+key+"': ")
+	if !ok || rest == "" || (rest[0] != '\'' && rest[0] != '"') {
+		return ""
+	}
+	v, _, ok := strings.Cut(rest[1:], rest[:1])
+	if !ok {
+		return ""
+	}
+	return v
 }
 
 // read parses a file of the snapshot. A missing file is an absent signal.
@@ -435,11 +550,15 @@ type row struct {
 }
 
 func (r row) get(name string) string {
-	if i, ok := r.cols[name]; ok && i < len(r.rec) {
+	if i, ok := r.cols[column(name)]; ok && i < len(r.rec) {
 		return r.rec[i]
 	}
 	return ""
 }
+
+// column makes the names of both published layouts equal: older snapshots write
+// ParentSpanId where newer ones write parent_span_id.
+func column(s string) string { return strings.ToLower(strings.ReplaceAll(s, "_", "")) }
 
 func readTSV(path string, fn func(row)) (err error) {
 	f, err := os.Open(path) // #nosec G304 -- operator-chosen snapshot directory
@@ -457,7 +576,7 @@ func readTSV(path string, fn func(row)) (err error) {
 	}
 	cols := make(map[string]int, len(head))
 	for i, h := range head {
-		cols[strings.Clone(h)] = i
+		cols[column(h)] = i
 	}
 	for {
 		rec, err := cr.Read()
