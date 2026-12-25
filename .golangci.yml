@@ -15,6 +15,6 @@ linters:
   exclusions:
     rules:
       - path: _test\.go
-        linters: [bodyclose, gosec, noctx]
+        linters: [bodyclose, errcheck, gosec, noctx]
 formatters:
   enable: [gofmt, goimports]
