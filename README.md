@@ -65,13 +65,16 @@ A checked quote proves that the text exists, not that the conclusion is right. T
 
 ## Results
 
-There is no benchmark score yet. A full run needs a model budget, and a number from a few runs would mislead. [The benchmark page](docs/benchmark.md) has the commands, the rules and the held-out split.
+**42% on 33 recorded incidents that it had not been tuned on** (95% interval 26% to 59%), with Claude Opus 5.6. One run took 1.3 minutes on average and cost $1.03 at API list prices.
+
+In 12 of the 18 that scored 0, the answer key blames a feature flag that the running system appears never to have loaded. The agent found the flag in all 12 and, in 10, gave the evidence against it. [The results](docs/results.md) show that evidence, the other misses, and what the number does not prove. [The benchmark page](docs/benchmark.md) has the rules.
 
 What is tested: every tool against recorded incidents and against real Prometheus, Loki, Jaeger, Git, pprof and Kubernetes servers, in CI and without a model.
 
 ## Documents
 
 - [How it works](docs/architecture.md)
+- [Benchmark results](docs/results.md)
 - [Configuration](docs/configuration.md)
 - [Security](docs/security.md)
 - [Benchmark](docs/benchmark.md)
