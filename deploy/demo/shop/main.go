@@ -179,11 +179,20 @@ var (
 	phrase = regexp.MustCompile("shoes")
 )
 
+// busy limits how many requests ads works on at a time.
+var busy = make(chan struct{}, 4)
+
 // ads picks advertisements. The "phrases" matcher compiles its patterns for
 // every request, a mistake that only a profile shows directly.
 func ads(context.Context, string) error {
 	if conf.get("AD_MATCHER") == "phrases" {
-		return matchPhrases()
+		select {
+		case busy <- struct{}{}:
+			defer func() { <-busy }()
+			return matchPhrases()
+		case <-time.After(1500 * time.Millisecond):
+			return errors.New("too many requests are waiting")
+		}
 	}
 	phrase.FindAllStringIndex(page, -1)
 	return nil
