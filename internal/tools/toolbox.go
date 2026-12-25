@@ -1,0 +1,304 @@
+package tools
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/b2pacific/incident-agent/internal/redact"
+	"github.com/b2pacific/incident-agent/internal/telemetry"
+)
+
+// MaxOutput bounds one tool result, in bytes.
+const MaxOutput = 12000
+
+// Tool is one operation offered to a model.
+type Tool struct {
+	Name        string
+	Description string
+	Schema      map[string]any
+	run         func(ctx context.Context, in json.RawMessage) (string, error)
+}
+
+// Toolbox runs tools against one set of sources.
+type Toolbox struct {
+	src    telemetry.Sources
+	ledger *Ledger
+	tools  []Tool
+	onset  time.Time
+}
+
+// New offers a tool for each available signal.
+func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, error) {
+	b := &Toolbox{src: src, ledger: ledger}
+	if err := b.findOnset(ctx); err != nil {
+		return nil, err
+	}
+	if src.Alerts != nil {
+		b.add("list_alerts", "List alerts grouped by name and subject, with when each began. Start here.",
+			b.listAlerts, props{"start": timeProp, "end": timeProp})
+	}
+	if src.Events != nil {
+		b.add("search_events", "Search Kubernetes events, grouped by object and reason, with counts and first and last times.",
+			b.searchEvents, props{"namespace": str("Exact namespace"), "kind": str("Object kind, such as Pod"), "name": str("Part of the object name"),
+				"reason": str("Part of the reason, such as BackOff"), "warnings_only": boolean("Only warnings. Leave false when looking for changes, which are Normal events"), "start": timeProp, "end": timeProp})
+	}
+	if src.Objects != nil {
+		b.add("list_objects", "List Kubernetes objects with a one-line status. Without a kind, counts objects by kind and namespace.",
+			b.listObjects, props{"namespace": str("Exact namespace"), "kind": str("Object kind, such as Deployment"), "name": str("Part of the name")})
+		b.add("get_object", "Show the manifest of one Kubernetes object as last seen, without server bookkeeping. Secrets are masked.",
+			b.getObject, props{"entity": str("namespace/Kind/name; use cluster as the namespace of cluster-scoped objects")}, "entity")
+		b.add("object_changes", "Show what was created, deleted or edited, with field-level before and after values. The best tool for finding a change that caused an incident.",
+			b.objectChanges, props{"namespace": str("Exact namespace"), "kind": str("Object kind"), "name": str("Part of the name"), "include_status": boolean("Also show changes to status fields"), "start": timeProp, "end": timeProp})
+		b.add("related_objects", "Show how one object connects to others: owners, children, services that select it, config it mounts, and the policies, quotas and autoscalers that affect it.",
+			b.relatedObjects, props{"entity": str("namespace/Kind/name")}, "entity")
+	}
+	if src.Logs != nil {
+		b.add("search_logs", "Search logs. Similar lines are grouped into patterns with counts before and after the incident began. Set raw for individual lines.",
+			b.searchLogs, props{"service": str("Exact service name"), "pod": str("Part of the pod name"), "contains": str("Text the line contains, any case"),
+				"min_severity": enum("Lowest severity", "warn", "error"), "raw": boolean("Show single lines, oldest first"), "start": timeProp, "end": timeProp})
+	}
+	if src.Traces != nil {
+		b.add("service_map", "Show calls between services from traces: call count, error rate and p95 latency before and after the incident began.",
+			b.serviceMap, props{"service": str("Only edges touching this service"), "split": str("Time that separates before from after. Defaults to the first alert")})
+		b.add("trace_errors", "Group failing traces by the deepest span that failed, which is usually closest to the cause.",
+			b.traceErrors, props{"service": str("Only failures whose deepest span is in this service"), "start": timeProp, "end": timeProp})
+	}
+	if src.Metrics != nil {
+		p := props{"target": str("Pod or service name, or part of it"), "metric": str("Part of the metric name, such as memory or cpu"),
+			"points": boolean("Show samples over time and not just a before and after summary"), "split": str("Time that separates before from after. Defaults to the first alert"), "start": timeProp, "end": timeProp}
+		b.add("query_metrics", "Compare metrics of a pod or service before and after the incident began. Counters are shown as rates per second. Biggest changes first.",
+			b.queryMetrics, p, "target")
+	}
+	if src.Commits != nil {
+		b.add("list_commits", "List recent commits in the watched code and config repositories, newest first.",
+			b.listCommits, props{"start": timeProp, "end": timeProp})
+		b.add("show_commit", "Show the patch of one commit.", b.showCommit, props{"repo": str("Repository name as listed"), "hash": str("Commit hash")}, "repo", "hash")
+	}
+	if src.Profiles != nil {
+		b.add("capture_profile", "Capture a Go pprof profile from a running service and show its most expensive functions and call paths. Targets: "+strings.Join(src.Profiles.Targets(), ", "),
+			b.captureProfile, props{"target": enum("Service", src.Profiles.Targets()...), "kind": enum("Profile kind", "cpu", "heap", "goroutine")}, "target", "kind")
+	}
+	b.add("read_evidence", "Read an earlier tool result again by its ID.", b.readEvidence, props{"id": str("Such as E3")}, "id")
+	return b, nil
+}
+
+// Tools lists the tools on offer.
+func (b *Toolbox) Tools() []Tool { return b.tools }
+
+// Sources returns what the toolbox reads.
+func (b *Toolbox) Sources() telemetry.Sources { return b.src }
+
+// Onset is when the first alert that concerns a workload began.
+func (b *Toolbox) Onset() time.Time { return b.onset }
+
+// Call runs a tool and records its result. The text is ready for the model. A
+// failed call is reported in the text and is not evidence.
+func (b *Toolbox) Call(ctx context.Context, by, name string, in json.RawMessage) (text string, isError bool) {
+	for _, t := range b.tools {
+		if t.Name != name {
+			continue
+		}
+		if len(bytes.TrimSpace(in)) == 0 || string(in) == "null" {
+			in = json.RawMessage("{}")
+		}
+		out, err := t.run(ctx, in)
+		if err != nil {
+			return redact.Text("Error: " + err.Error()), true
+		}
+		out = clip(redact.Text(out), MaxOutput)
+		if name == "read_evidence" {
+			return out, false
+		}
+		e := b.ledger.Add(by, name, in, out)
+		return "[evidence " + e.ID + "]\n" + out, false
+	}
+	return fmt.Sprintf("Error: there is no tool named %q", name), true
+}
+
+// HasEntity reports whether an entity is known. Without an object inventory,
+// a service seen in traces, logs or alerts counts.
+func (b *Toolbox) HasEntity(ctx context.Context, e telemetry.Entity) (bool, error) {
+	if b.src.Objects != nil {
+		ns := e.Namespace
+		if ns == telemetry.ClusterScope {
+			ns = ""
+		}
+		objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Kind: e.Kind, Name: e.Name, Exact: true})
+		if err != nil {
+			return false, err
+		}
+		for _, o := range objs {
+			if o.Entity.Namespace == ns {
+				return true, nil
+			}
+		}
+		if b.src.Events == nil {
+			return false, nil
+		}
+		evs, err := b.src.Events.Events(ctx, telemetry.EventQuery{Namespace: ns, Kind: e.Kind, Name: e.Name})
+		if err != nil {
+			return false, err
+		}
+		for _, ev := range evs {
+			if ev.Object.Name == e.Name {
+				return true, nil
+			}
+		}
+		return false, nil
+	}
+	for _, ev := range b.ledger.All() {
+		if strings.Contains(normalise(ev.Output), strings.ToLower(e.Name)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// noise lists alerts that say nothing about a workload: heartbeats, and
+// control-plane targets that managed clusters never expose.
+var noise = map[string]bool{
+	"Watchdog": true, "InfoInhibitor": true, "KubeControllerManagerDown": true, "KubeSchedulerDown": true,
+	"KubeProxyDown": true, "etcdInsufficientMembers": true, "etcdMembersDown": true, "TargetDown": true,
+	"PrometheusNotConnectedToAlertmanagers": true, "KubeClientCertificateExpiration": true,
+}
+
+func (b *Toolbox) findOnset(ctx context.Context) error {
+	if b.src.Alerts != nil {
+		alerts, err := b.src.Alerts.Alerts(ctx, b.src.Window)
+		if err != nil {
+			return fmt.Errorf("read alerts: %w", err)
+		}
+		for _, a := range alerts {
+			// An alert older than the data has no "before" to compare with.
+			if !noise[a.Name] && a.ActiveAt.After(b.src.Window.Start) && !strings.EqualFold(a.Labels["severity"], "info") && (b.onset.IsZero() || a.ActiveAt.Before(b.onset)) {
+				b.onset = a.ActiveAt
+			}
+		}
+	}
+	w := b.src.Window
+	if b.onset.IsZero() { // no usable alert: compare halves
+		b.onset = w.Start.Add(w.End.Sub(w.Start) / 2)
+	}
+	return nil
+}
+
+type props map[string]map[string]any
+
+func str(d string) map[string]any     { return map[string]any{"type": "string", "description": d} }
+func boolean(d string) map[string]any { return map[string]any{"type": "boolean", "description": d} }
+func enum(d string, v ...string) map[string]any {
+	return map[string]any{"type": "string", "description": d, "enum": v}
+}
+
+var timeProp = str("Time such as 2025-12-15T17:30:00Z, or 17:30 on the day of the incident (UTC)")
+
+func (b *Toolbox) add(name, desc string, run func(context.Context, json.RawMessage) (string, error), p props, required ...string) {
+	if required == nil {
+		required = []string{}
+	}
+	b.tools = append(b.tools, Tool{Name: name, Description: desc, run: run, Schema: map[string]any{
+		"type": "object", "properties": p, "required": required, "additionalProperties": false,
+	}})
+}
+
+// decode reads tool input strictly: a misspelled filter must not be ignored,
+// because the model would then misread the result.
+func decode[T any](in json.RawMessage) (T, error) {
+	var v T
+	d := json.NewDecoder(bytes.NewReader(in))
+	d.DisallowUnknownFields()
+	if err := d.Decode(&v); err != nil {
+		return v, fmt.Errorf("invalid input: %w", err)
+	}
+	return v, nil
+}
+
+type span struct {
+	Start string `json:"start"`
+	End   string `json:"end"`
+}
+
+func (b *Toolbox) window(s span) (telemetry.Window, error) {
+	w := b.src.Window
+	if s.Start != "" {
+		t, err := b.time(s.Start)
+		if err != nil {
+			return w, err
+		}
+		w.Start = t
+	}
+	if s.End != "" {
+		t, err := b.time(s.End)
+		if err != nil {
+			return w, err
+		}
+		w.End = t
+	}
+	if w.End.Before(w.Start) {
+		return w, errors.New("end is before start")
+	}
+	return w, nil
+}
+
+func (b *Toolbox) time(s string) (time.Time, error) {
+	for _, l := range []string{time.RFC3339Nano, "2006-01-02T15:04:05", "2006-01-02 15:04:05", "2006-01-02T15:04", "2006-01-02 15:04"} {
+		if t, err := time.Parse(l, s); err == nil {
+			return t.UTC(), nil
+		}
+	}
+	for _, l := range []string{"15:04:05", "15:04"} {
+		if t, err := time.Parse(l, strings.TrimSuffix(s, "Z")); err == nil {
+			d := b.onset.UTC()
+			return time.Date(d.Year(), d.Month(), d.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC), nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("cannot read time %q; use 2025-12-15T17:30:00Z or 17:30", s)
+}
+
+func (b *Toolbox) split(s string) (time.Time, error) {
+	if s == "" {
+		return b.onset, nil
+	}
+	return b.time(s)
+}
+
+func clip(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	cut := strings.LastIndexByte(s[:n], '\n')
+	if cut < n/2 {
+		cut = n
+	}
+	return strings.ToValidUTF8(s[:cut], "") + fmt.Sprintf("\n[%d more bytes not shown; narrow the query]", len(s)-cut)
+}
+
+func oneLine(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if len(s) > n {
+		s = strings.ToValidUTF8(s[:n], "") + "..."
+	}
+	return s
+}
+
+func clock(t time.Time) string {
+	if t.IsZero() {
+		return "-"
+	}
+	return t.UTC().Format("2006-01-02T15:04:05Z")
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
+}
