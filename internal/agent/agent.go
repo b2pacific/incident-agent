@@ -89,6 +89,8 @@ func Investigate(ctx context.Context, investigator, skeptic llm.Provider, src te
 	if !cfg.NoSkeptic {
 		r.res.Skeptic = skeptic.Name()
 	}
+	ctx, cancel := context.WithCancel(ctx) // ends what a provider keeps running
+	defer cancel()
 	err = r.investigate(ctx, investigator, skeptic)
 	r.res.Seconds = time.Since(r.res.Started).Seconds()
 	r.res.Evidence = ledger.All()
@@ -293,11 +295,7 @@ func (w *worker) work(ctx context.Context, text string, accept func(json.RawMess
 		w.turn++
 		rep, err := w.chat.Send(ctx, next)
 		w.res.Turns++
-		w.res.Usage = w.res.Usage.Add(rep.Usage)
-		w.res.CostUSD += rep.CostUSD
-		if rep.Model != "" && !llm.Priced(rep.Model) {
-			w.res.CostKnown = false
-		}
+		w.account(rep)
 		if err != nil {
 			return false, err
 		}
@@ -321,8 +319,16 @@ func (w *worker) work(ctx context.Context, text string, accept func(json.RawMess
 			next.Results = results
 			if done {
 				// Close the call, so that the conversation can go on later.
-				w.chat = &pending{next: w.chat, results: results}
-				return true, nil
+				if d, ok := w.chat.(llm.Deliverer); ok {
+					rep, err := d.Deliver(ctx, results)
+					w.account(rep)
+					if err != nil { // the answer stands, but nobody can be asked again
+						w.chat = failed{err}
+					}
+				} else {
+					w.chat = &pending{next: w.chat, results: results}
+				}
+				return true, ctx.Err()
 			}
 		}
 		if left-1 <= 5 && left-1 > 0 {
@@ -331,6 +337,18 @@ func (w *worker) work(ctx context.Context, text string, accept func(json.RawMess
 	}
 	return false, nil
 }
+
+func (w *worker) account(rep llm.Reply) {
+	w.res.Usage = w.res.Usage.Add(rep.Usage)
+	w.res.CostUSD += rep.CostUSD
+	if rep.Model != "" && !llm.Priced(rep.Model) {
+		w.res.CostKnown = false
+	}
+}
+
+type failed struct{ err error }
+
+func (f failed) Send(context.Context, llm.Turn) (llm.Reply, error) { return llm.Reply{}, f.err }
 
 // pending sends the results of the final calls together with the next message.
 type pending struct {

@@ -33,6 +33,8 @@ Do not put these numbers next to the public leaderboard. Its scorer uses a langu
 
 The agent also uses its own tools and prompts, not the leaderboard's shell.
 
+Claude Code adds its own handling of long conversations and retries, so report `claude-code:` runs separately from runs through the API.
+
 ## Does the skeptic help?
 
 Measure it. The same model with and without the second opinion:

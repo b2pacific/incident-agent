@@ -31,7 +31,14 @@ func (r *recorder) Chat(system string, tools []ToolSpec) Chat {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.chats++
-	return &recordChat{r, r.chats, r.Provider.Chat(system, tools)}
+	c := &recordChat{r, r.chats, r.Provider.Chat(system, tools)}
+	if d, ok := c.next.(Deliverer); ok {
+		return struct {
+			Chat
+			Deliverer
+		}{c, d}
+	}
+	return c
 }
 
 type recordChat struct {

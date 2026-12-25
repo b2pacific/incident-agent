@@ -65,6 +65,12 @@ type Chat interface {
 	Send(ctx context.Context, t Turn) (Reply, error)
 }
 
+// Deliverer is a Chat that wants to hear at once that its last calls are
+// answered, although nothing is asked of it for now.
+type Deliverer interface {
+	Deliver(ctx context.Context, results []ToolResult) (Reply, error)
+}
+
 // Provider starts conversations.
 type Provider interface {
 	Name() string
@@ -75,7 +81,8 @@ type Provider interface {
 var ErrRefused = errors.New("the model declined the request")
 
 // Open returns the provider named by a spec such as claude-opus-5-6,
-// anthropic:claude-sonnet-5-6 or ollama:qwen3:14b.
+// anthropic:claude-sonnet-5-6, claude-code:claude-opus-5-6 or
+// ollama:qwen3:14b.
 func Open(spec string, o Options) (Provider, error) {
 	kind, model, ok := strings.Cut(spec, ":")
 	if !ok {
@@ -90,6 +97,8 @@ func Open(spec string, o Options) (Provider, error) {
 	switch kind {
 	case "anthropic":
 		return newAnthropic(model, o), nil
+	case "claude-code":
+		return &claudeCode{model, o.Effort}, nil
 	case "ollama":
 		return newOllama(model, o), nil
 	}

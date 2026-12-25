@@ -26,6 +26,7 @@ Usage:
 Run a command with -h to see its flags.
 
 Models: claude-opus-5-6 (default) needs ` + "`ant auth login`" + ` or ANTHROPIC_API_KEY.
+claude-code:MODEL uses the sign-in of Claude Code, for your own use.
 ollama:MODEL runs on your own machine.
 `
 

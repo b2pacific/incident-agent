@@ -32,9 +32,12 @@ A live cluster keeps no history of its objects. The agent sees who last wrote wh
 | `-model` | Needs |
 |---|---|
 | `claude-opus-5-6` (default) and other Claude models | `ant auth login` or `ANTHROPIC_API_KEY` |
+| `claude-code:NAME`, such as `claude-code:claude-opus-5-6` | [Claude Code](https://code.claude.com), signed in |
 | `ollama:NAME` | [Ollama](https://ollama.com) and a model that supports tools |
 
 `-skeptic` picks another model for the second opinion. `-effort` sets how hard Claude thinks. If a Claude model declines a request, the API passes it on to a fallback model.
+
+`claude-code:` runs the `claude` command with your plan. It uses up the same allowance as your other work in Claude Code. The costs shown are what the tokens would cost at list price. Claude Code gets only the investigation tools, none of its own, and does not load your settings or `CLAUDE.md`. Use it for yourself. For a server that others rely on, use an API key.
 
 For Ollama, `-context` must fit in memory. When a conversation gets too long, old tool results are shortened, and the model can read them again by ID.
 
