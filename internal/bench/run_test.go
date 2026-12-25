@@ -49,7 +49,7 @@ func TestRunResumesAndReports(t *testing.T) {
 		t.Errorf("calls = %d, %v; want only the failed run repeated", calls, err)
 	}
 	lines, details, err := Report(data, out)
-	if err != nil || lines[0].Score != 1 || lines[0].Cost != 1 || !strings.Contains(Markdown(lines, details), "| v | dev | 1 | 2 | 100% (100% to 100%)") {
+	if err != nil || lines[0].Score != 1 || lines[0].Cost != 1 || !strings.Contains(Markdown(lines, details), "| v | dev | 1 | 2 | 100% (100% to 100%) | 100% of 1 scenarios |") {
 		t.Errorf("%v\n%s", err, Markdown(lines, details))
 	}
 }

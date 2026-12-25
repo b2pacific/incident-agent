@@ -23,6 +23,7 @@ type Group struct {
 	ID        string   `yaml:"id"`
 	Kind      string   `yaml:"kind"`
 	Namespace string   `yaml:"namespace"`
+	Name      string   `yaml:"name"` // used by a few groups that have no filter
 	Filter    []string `yaml:"filter"`
 	RootCause bool     `yaml:"root_cause"`
 	patterns  []*regexp.Regexp
@@ -45,6 +46,9 @@ func ParseTruth(data []byte) (*Truth, error) {
 	for i := range t.Groups {
 		g := &t.Groups[i]
 		root = root || g.RootCause
+		if len(g.Filter) == 0 && g.Name != "" {
+			g.Filter = []string{"^" + regexp.QuoteMeta(g.Name) + "$"}
+		}
 		for _, p := range g.Filter {
 			re, err := regexp.Compile(p)
 			if err != nil {
@@ -96,10 +100,9 @@ func (g Group) match(e telemetry.Entity) bool {
 	return false
 }
 
-// Score applies the benchmark's rule: an answer that misses a root cause gets
-// nothing, and one that finds all of them gets its precision. Aliases count as
-// one entity. Names are matched with the patterns of the dataset.
-func (t *Truth) Score(named []telemetry.Entity) Score {
+// aliasGroups returns a function that maps the ID of a group to one ID for all
+// of its aliases.
+func (t *Truth) aliasGroups() func(string) string {
 	parent := map[string]string{}
 	var find func(string) string
 	find = func(x string) string {
@@ -115,6 +118,39 @@ func (t *Truth) Score(named []telemetry.Entity) Score {
 			}
 		}
 	}
+	return find
+}
+
+// Visible reports whether every root cause appears among the recorded
+// entities. Some recordings leave out the object that caused the incident, and
+// then no answer that sticks to the evidence can score.
+func (t *Truth) Visible(recorded []telemetry.Entity) bool {
+	find := t.aliasGroups()
+	missing := map[string]bool{}
+	for _, g := range t.Groups {
+		if g.RootCause {
+			missing[find(g.ID)] = true
+		}
+	}
+	for _, g := range t.Groups {
+		if !missing[find(g.ID)] {
+			continue
+		}
+		for _, e := range recorded {
+			if g.match(e) {
+				delete(missing, find(g.ID))
+				break
+			}
+		}
+	}
+	return len(missing) == 0
+}
+
+// Score applies the benchmark's rule: an answer that misses a root cause gets
+// nothing, and one that finds all of them gets its precision. Aliases count as
+// one entity. Names are matched with the patterns of the dataset.
+func (t *Truth) Score(named []telemetry.Entity) Score {
+	find := t.aliasGroups()
 	roots := map[string]bool{}
 	for _, g := range t.Groups {
 		if g.RootCause {

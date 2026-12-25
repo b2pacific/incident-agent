@@ -23,6 +23,7 @@ type Record struct {
 	Scenario int           `json:"scenario"`
 	Repeat   int           `json:"repeat"`
 	Error    string        `json:"error,omitempty"`
+	Visible  bool          `json:"visible"` // the recording contains the root causes
 	Result   *agent.Result `json:"result,omitempty"`
 }
 
@@ -70,6 +71,10 @@ func Run(ctx context.Context, p Plan) error {
 			} else {
 				rec.Result, note = res, res.Diagnosis.Outcome
 			}
+			// Only now, after the agent is done, is the truth opened.
+			if rec.Visible, err = visible(ctx, p.Data, n, src); err != nil {
+				return err
+			}
 			if err := writeRecord(rec, p.Out); err != nil {
 				return err
 			}
@@ -79,6 +84,48 @@ func Run(ctx context.Context, p Plan) error {
 		}
 	}
 	return nil
+}
+
+func readTruth(data string, n int) (*Truth, error) {
+	raw, err := os.ReadFile(TruthPath(data, n))
+	if err != nil {
+		return nil, err
+	}
+	t, err := ParseTruth(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", scenarioName(n), err)
+	}
+	return t, nil
+}
+
+func visible(ctx context.Context, data string, n int, src telemetry.Sources) (bool, error) {
+	t, err := readTruth(data, n)
+	if err != nil {
+		return false, err
+	}
+	var recorded []telemetry.Entity
+	add := func(e telemetry.Entity) {
+		recorded = append(recorded, e, telemetry.Entity{Namespace: e.Namespace, Kind: "Namespace", Name: e.Namespace})
+	}
+	if src.Objects != nil {
+		objs, err := src.Objects.Objects(ctx, telemetry.ObjectQuery{})
+		if err != nil {
+			return false, err
+		}
+		for _, o := range objs {
+			add(o.Entity)
+		}
+	}
+	if src.Events != nil {
+		evs, err := src.Events.Events(ctx, telemetry.EventQuery{Window: src.Window})
+		if err != nil {
+			return false, err
+		}
+		for _, e := range evs {
+			add(e.Object)
+		}
+	}
+	return t.Visible(recorded), nil
 }
 
 func writeRecord(r Record, out string) error {
@@ -116,7 +163,10 @@ type Line struct {
 	Errors               int
 	Cost, Turns, Minutes float64 // means for each run
 	CostKnown            bool
+	Visible              int     // scenarios whose cause was recorded
+	VisibleScore         float64 // mean score of those
 	perScenario          map[int][]float64
+	visible              map[int][]float64
 }
 
 // Detail is the score of one run.
@@ -139,13 +189,9 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		if err != nil {
 			return nil, nil, err
 		}
-		raw, err := os.ReadFile(TruthPath(data, r.Scenario))
+		truth, err := readTruth(data, r.Scenario)
 		if err != nil {
 			return nil, nil, err
-		}
-		truth, err := ParseTruth(raw)
-		if err != nil {
-			return nil, nil, fmt.Errorf("%s: %w", scenarioName(r.Scenario), err)
 		}
 		split := "held-out"
 		if DevSplit[r.Scenario] {
@@ -153,7 +199,7 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		}
 		l := lines[r.Variant+"/"+split]
 		if l == nil {
-			l = &Line{Variant: r.Variant, Split: split, CostKnown: true, perScenario: map[int][]float64{}}
+			l = &Line{Variant: r.Variant, Split: split, CostKnown: true, perScenario: map[int][]float64{}, visible: map[int][]float64{}}
 			lines[r.Variant+"/"+split] = l
 		}
 		var named []telemetry.Entity
@@ -176,6 +222,9 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		details = append(details, Detail{*r, s})
 		l.Runs++
 		l.perScenario[r.Scenario] = append(l.perScenario[r.Scenario], s.Value)
+		if r.Visible {
+			l.visible[r.Scenario] = append(l.visible[r.Scenario], s.Value)
+		}
 		if s.FoundAll {
 			l.FoundAll++
 		}
@@ -203,6 +252,9 @@ func Report(data, out string) ([]Line, []Detail, error) {
 		}
 		l.Scenarios = len(l.perScenario)
 		l.Score, l.Low, l.High = interval(l.perScenario)
+		if l.Visible = len(l.visible); l.Visible > 0 {
+			l.VisibleScore, _, _ = interval(l.visible)
+		}
 		table = append(table, *l)
 	}
 	return table, details, nil
@@ -244,15 +296,19 @@ func avg(v []float64) float64 {
 // Markdown renders a report.
 func Markdown(lines []Line, details []Detail) string {
 	var b strings.Builder
-	b.WriteString("| Variant | Split | Scenarios | Runs | Score (95% interval) | Found every cause | Named an innocent | No answer | Failed runs | Turns | Minutes | Cost per run |\n|---|---|---|---|---|---|---|---|---|---|---|---|\n")
+	b.WriteString("| Variant | Split | Scenarios | Runs | Score (95% interval) | Score where the cause was recorded | Found every cause | Named an innocent | No answer | Failed runs | Turns | Minutes | Cost per run |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n")
 	pct := func(v float64) string { return fmt.Sprintf("%.0f%%", 100*v) }
 	for _, l := range lines {
+		seen := "none"
+		if l.Visible > 0 {
+			seen = fmt.Sprintf("%s of %d scenarios", pct(l.VisibleScore), l.Visible)
+		}
 		cost := "no list price"
 		if l.CostKnown {
 			cost = fmt.Sprintf("$%.2f", l.Cost)
 		}
-		fmt.Fprintf(&b, "| %s | %s | %d | %d | %s (%s to %s) | %s | %s | %s | %d | %.0f | %.1f | %s |\n",
-			l.Variant, l.Split, l.Scenarios, l.Runs, pct(l.Score), pct(l.Low), pct(l.High), pct(l.FoundAll), pct(l.Accused), pct(l.NoAnswer), l.Errors, l.Turns, l.Minutes, cost)
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %s (%s to %s) | %s | %s | %s | %s | %d | %.0f | %.1f | %s |\n",
+			l.Variant, l.Split, l.Scenarios, l.Runs, pct(l.Score), pct(l.Low), pct(l.High), seen, pct(l.FoundAll), pct(l.Accused), pct(l.NoAnswer), l.Errors, l.Turns, l.Minutes, cost)
 	}
 	b.WriteString("\n| Variant | Scenario | Run | Score | Answer |\n|---|---|---|---|---|\n")
 	for _, d := range details {
@@ -261,6 +317,9 @@ func Markdown(lines []Line, details []Detail) string {
 			why = "failed: " + d.Error
 		} else if why == "" {
 			why = "insufficient evidence"
+		}
+		if !d.Visible {
+			why += " (the recording lacks the cause)"
 		}
 		fmt.Fprintf(&b, "| %s | %d | %d | %.2f | %s |\n", d.Variant, d.Scenario, d.Repeat, d.Score.Value, strings.ReplaceAll(why, "|", "/"))
 	}

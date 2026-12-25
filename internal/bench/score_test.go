@@ -58,3 +58,17 @@ func TestParseTruthNeedsARootCause(t *testing.T) {
 		t.Error("a truth without a root cause was accepted")
 	}
 }
+
+func TestVisible(t *testing.T) {
+	tr, err := ParseTruth([]byte(`groups: [{id: n, kind: Namespace, name: shop, namespace: shop, root_cause: true}, {id: c, kind: HTTPChaos, filter: [abort], root_cause: true}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ns, chaos := telemetry.Entity{Namespace: "shop", Kind: "Namespace", Name: "shop"}, telemetry.Entity{Namespace: "x", Kind: "HttpChaos", Name: "cart-abort"}
+	if tr.Visible([]telemetry.Entity{ns}) || !tr.Visible([]telemetry.Entity{ns, chaos}) {
+		t.Error("want visible only when both causes were recorded")
+	}
+	if s := tr.Score([]telemetry.Entity{ns, chaos}); s.Value != 1 {
+		t.Errorf("a group with a name and no filter: %+v", s)
+	}
+}
