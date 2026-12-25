@@ -26,13 +26,15 @@ This check only looks for the object, not for the change to it. In dev scenario 
 
 **Two splits.** Scenarios 1, 3, 26, 27, 35, 37 and 40 are the dev split, used while building the tools. The other 33 are held out. Their answers were not read during development. Quote only the held-out score as a result. If you tune prompts or tools on it, it stops being held out.
 
+The held-out set was run once, on 25 December 2026. [The results](results.md) include an analysis of its answers, so for later versions of the agent it is no longer unseen.
+
 **No leaks.** The download puts answers in `data/truth`, outside the directory that the tools can read, and skips other files that hint at the answer. The agent sees the incident as "Recorded incident", without its number.
 
 ## How the score differs from the published one
 
 Do not put these numbers next to the public leaderboard. Its scorer uses a language model to match the names in an answer to the entities in the truth. This one uses the patterns in the dataset, so that the same answer always gets the same score. Three rules fill the gaps:
 
-- A Deployment, StatefulSet, DaemonSet or ReplicaSet counts as its pods, and the other way round.
+- A Deployment, StatefulSet, DaemonSet or ReplicaSet counts as its pods, and the other way round. The part of this rule for patterns that are written for pods was added after the held-out run. It raised two scenarios.
 - A Chaos Mesh Schedule counts as the experiments it launches, if its name and namespace fit. It does not work the other way round. This rule was added after dev scenario 35, where the agent named the Schedule and the truth names the experiment. It raised that run from 0 to 1. No held-out scenario had been run.
 - If a name fits several entities, a root cause wins.
 
