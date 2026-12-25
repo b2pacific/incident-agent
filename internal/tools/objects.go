@@ -315,7 +315,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 	near := func(c change) time.Duration { return b.onset.Sub(c.at).Abs() }
 	sort.SliceStable(changes, func(i, j int) bool { return near(changes[i]) < near(changes[j]) })
 	var s strings.Builder
-	fmt.Fprintf(&s, "%d changes. Closest to %s first. An edit is dated when it was first seen, so it may be slightly earlier.\n"+hint, len(changes), clock(b.onset))
+	fmt.Fprintf(&s, "%d changes. Closest to %s first. An edit is dated when it was first seen, so it happened earlier than that, but after the other time shown.\n"+hint, len(changes), clock(b.onset))
 	for _, c := range changes {
 		s.WriteString(clock(c.at) + " " + c.text + "\n")
 	}
@@ -399,7 +399,7 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 				if len(d) > 25 {
 					d = append(d[:25], fmt.Sprintf("and %d more fields", len(d)-25))
 				}
-				out = append(out, change{at: o.Seen, text: "EDITED " + name + "\n    " + strings.Join(d, "\n    ")})
+				out = append(out, change{at: o.Seen, text: "EDITED " + name + " at some time after " + clock(vs[i-1].Seen) + "\n    " + strings.Join(d, "\n    ")})
 			}
 		}
 		prev = cur
