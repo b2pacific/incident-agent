@@ -149,26 +149,23 @@ func (s *Snapshot) Objects(_ context.Context, q telemetry.ObjectQuery) ([]teleme
 }
 
 // Logs implements telemetry.LogSource.
-func (s *Snapshot) Logs(_ context.Context, q telemetry.LogQuery) ([]telemetry.LogLine, error) {
+func (s *Snapshot) Logs(_ context.Context, q telemetry.LogQuery) ([]telemetry.LogLine, bool, error) {
 	all, err := s.logs()
-	return limit(filter(all, q.Match), q.Limit), err
+	return limit(filter(all, q.Match), q.Limit), false, err
 }
 
 // Spans implements telemetry.TraceSource.
-func (s *Snapshot) Spans(_ context.Context, q telemetry.SpanQuery) ([]telemetry.Span, error) {
+func (s *Snapshot) Spans(_ context.Context, q telemetry.SpanQuery) ([]telemetry.Span, bool, error) {
 	all, err := s.spans()
 	return limit(filter(all, func(sp telemetry.Span) bool {
 		return q.Window.Contains(sp.Time) && (q.Service == "" || strings.EqualFold(sp.Service, q.Service)) &&
 			(q.TraceID == "" || sp.TraceID == q.TraceID)
-	}), q.Limit), err
+	}), q.Limit), false, err
 }
 
 // Metrics implements telemetry.MetricSource. Only files whose name contains the
 // target are read, because a snapshot can hold hundreds of megabytes of them.
 func (s *Snapshot) Metrics(ctx context.Context, q telemetry.MetricQuery) ([]telemetry.Series, error) {
-	if q.Raw != "" {
-		return nil, errors.New("a recorded snapshot does not support raw metric queries; use target and metric")
-	}
 	if q.Target == "" {
 		return nil, errors.New("target is required")
 	}

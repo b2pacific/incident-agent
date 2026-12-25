@@ -59,7 +59,7 @@ func TestReadsEverySignal(t *testing.T) {
 	if err != nil || len(events) != 1 || events[0].Object.String() != "shop/Pod/cart-1" || events[0].Count != 3 {
 		t.Errorf("events = %+v, %v", events, err)
 	}
-	spans, err := src.Traces.Spans(ctx, telemetry.SpanQuery{})
+	spans, _, err := src.Traces.Spans(ctx, telemetry.SpanQuery{})
 	if err != nil || len(spans) != 1 || spans[0].StatusMessage != "line one\n\tline \"two\"" || spans[0].Duration != 12500*time.Microsecond {
 		t.Errorf("spans = %+v, %v", spans, err)
 	}

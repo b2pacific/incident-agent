@@ -186,7 +186,7 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 	if in.Raw {
 		q.Limit = 60
 	}
-	lines, err := b.src.Logs.Logs(ctx, q)
+	lines, partial, err := b.src.Logs.Logs(ctx, q)
 	if err != nil {
 		return "", err
 	}
@@ -194,6 +194,9 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 		return "No log lines match.\n", nil
 	}
 	var s strings.Builder
+	if partial {
+		s.WriteString(sampled)
+	}
 	if in.Raw {
 		fmt.Fprintf(&s, "First %d lines, oldest first.\n", len(lines))
 		for _, l := range lines {
@@ -251,6 +254,9 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 	return s.String(), nil
 }
 
+// sampled warns that the backend capped its answer.
+const sampled = "The backend returned only a sample, so counts are lower bounds. Narrow the query for exact numbers.\n"
+
 type stats struct {
 	n, errs int
 	ms      []float64
@@ -297,7 +303,7 @@ func (b *Toolbox) coverage(what string, first, last time.Time) string {
 }
 
 func (b *Toolbox) edges(ctx context.Context, split time.Time) ([]*edge, string, error) {
-	spans, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: b.src.Window})
+	spans, partial, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: b.src.Window})
 	if err != nil {
 		return nil, "", err
 	}
@@ -354,7 +360,11 @@ func (b *Toolbox) edges(ctx context.Context, split time.Time) ([]*edge, string, 
 			last = sp.Time
 		}
 	}
-	return out, b.coverage("Traces", first, last), nil
+	cover := b.coverage("Traces", first, last)
+	if partial {
+		cover = sampled + cover
+	}
+	return out, cover, nil
 }
 
 func (b *Toolbox) serviceMap(ctx context.Context, raw json.RawMessage) (string, error) {
@@ -407,7 +417,7 @@ func (b *Toolbox) traceErrors(ctx context.Context, raw json.RawMessage) (string,
 	if err != nil {
 		return "", err
 	}
-	spans, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: w})
+	spans, partial, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: w})
 	if err != nil {
 		return "", err
 	}
@@ -456,6 +466,9 @@ func (b *Toolbox) traceErrors(ctx context.Context, raw json.RawMessage) (string,
 	keys := sortedKeys(groups)
 	sort.SliceStable(keys, func(i, j int) bool { return groups[keys[i]].n > groups[keys[j]].n })
 	var s strings.Builder
+	if partial {
+		s.WriteString(sampled)
+	}
 	fmt.Fprintf(&s, "%d deepest failing spans in %d groups. Most frequent first.\n", total, len(keys))
 	for i, k := range keys {
 		if i == 40 {
@@ -547,11 +560,7 @@ func (b *Toolbox) queryMetrics(ctx context.Context, raw json.RawMessage) (string
 		text := snapshot.SeriesKey(sr.Metric, sr.Labels)
 		var change float64
 		if in.Points {
-			text += unit + ":"
-			step := max(1, len(pts)/24)
-			for i := 0; i < len(pts); i += step {
-				text += " " + pts[i].Time.UTC().Format("15:04:05") + "=" + num(pts[i].Value)
-			}
+			text += unit + ":" + samples(pts)
 		} else {
 			switch {
 			case len(as) == 0:
@@ -593,6 +602,45 @@ func (b *Toolbox) queryMetrics(ctx context.Context, raw json.RawMessage) (string
 		s.WriteString(l.text + "\n")
 	}
 	return s.String(), nil
+}
+
+func (b *Toolbox) runPromQL(ctx context.Context, raw json.RawMessage) (string, error) {
+	in, err := decode[struct {
+		span
+		Expr string `json:"expr"`
+	}](raw)
+	if err != nil {
+		return "", err
+	}
+	w, err := b.window(in.span)
+	if err != nil {
+		return "", err
+	}
+	series, err := b.src.Metrics.(telemetry.PromQLSource).PromQL(ctx, w, in.Expr)
+	if err != nil {
+		return "", err
+	}
+	if len(series) == 0 {
+		return "The query returned no series.\n", nil
+	}
+	var s strings.Builder
+	for i, sr := range series {
+		if i == 20 {
+			fmt.Fprintf(&s, "%d more series not shown.\n", len(series)-i)
+			break
+		}
+		s.WriteString(snapshot.SeriesKey(sr.Metric, sr.Labels) + ":" + samples(sr.Points) + "\n")
+	}
+	return s.String(), nil
+}
+
+// samples thins a series to about 24 points.
+func samples(p []telemetry.Point) string {
+	var s strings.Builder
+	for i := 0; i < len(p); i += max(1, len(p)/24) {
+		s.WriteString(" " + p[i].Time.UTC().Format("15:04:05") + "=" + num(p[i].Value))
+	}
+	return s.String()
 }
 
 func mean(v []float64) float64 {

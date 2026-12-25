@@ -74,6 +74,10 @@ func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, 
 			"points": boolean("Show samples over time and not just a before and after summary"), "split": str("Time that separates before from after. Defaults to the first alert"), "start": timeProp, "end": timeProp}
 		b.add("query_metrics", "Compare metrics of a pod or service before and after the incident began. Counters are shown as rates per second. Biggest changes first.",
 			b.queryMetrics, p, "target")
+		if _, ok := src.Metrics.(telemetry.PromQLSource); ok {
+			b.add("run_promql", "Run a PromQL range query, for questions query_metrics cannot answer.",
+				b.runPromQL, props{"expr": str("PromQL expression"), "start": timeProp, "end": timeProp}, "expr")
+		}
 	}
 	if src.Commits != nil {
 		b.add("list_commits", "List recent commits in the watched code and config repositories, newest first.",

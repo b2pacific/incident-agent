@@ -288,6 +288,11 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		if err != nil {
 			return "", err
 		}
+		writes, err := lastWrites(k, versions[k])
+		if err != nil {
+			return "", err
+		}
+		cs = append(cs, writes...)
 		for _, c := range cs {
 			if w.Contains(c.at) {
 				changes = append(changes, c)
@@ -393,6 +398,65 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 		prev = cur
 	}
 	return out, nil
+}
+
+// lastWrites reads who last wrote which fields from the object's own
+// bookkeeping. It reveals edits made before the first observation, and is all
+// there is on a live cluster, which keeps no history. Values before the edit
+// are not recorded there.
+func lastWrites(name string, vs []telemetry.Object) ([]change, error) {
+	var m struct {
+		Metadata struct {
+			CreationTimestamp time.Time
+			ManagedFields     []struct {
+				Manager, Subresource string
+				Time                 time.Time
+				FieldsV1             manifest
+			}
+		}
+	}
+	if err := json.Unmarshal(vs[len(vs)-1].Body, &m); err != nil {
+		return nil, fmt.Errorf("%s: %w", name, err)
+	}
+	var out []change
+	for _, f := range m.Metadata.ManagedFields {
+		// The write that created the object is not an edit, and controllers
+		// update status all the time.
+		if f.Subresource == "status" || f.Time.Sub(m.Metadata.CreationTimestamp) < time.Minute || f.Manager == "kube-controller-manager" {
+			continue
+		}
+		var paths []string
+		fieldPaths("", f.FieldsV1, &paths)
+		if len(paths) == 0 {
+			continue
+		}
+		sort.Strings(paths)
+		out = append(out, change{at: f.Time, text: fmt.Sprintf("WRITTEN %s by %s, fields: %s", name, f.Manager, oneLine(strings.Join(paths, " "), 500))})
+	}
+	return out, nil
+}
+
+func fieldPaths(prefix string, v manifest, out *[]string) {
+	leaf := true
+	for k, c := range v {
+		name, isField := strings.CutPrefix(k, "f:")
+		if !isField && !strings.HasPrefix(k, "k:") {
+			continue
+		}
+		leaf = false
+		p := name
+		if prefix != "" {
+			p = prefix + "." + name
+		}
+		if strings.HasPrefix(p, "metadata.annotations.deployment.kubernetes.io") || strings.HasPrefix(p, "status") {
+			continue
+		}
+		m, _ := c.(manifest)
+		fieldPaths(p, m, out)
+	}
+	if leaf && prefix != "" {
+		*out = append(*out, prefix)
+	}
 }
 
 // brief shows what a new object does, for kinds where that is the point.

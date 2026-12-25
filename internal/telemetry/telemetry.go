@@ -174,13 +174,11 @@ type SpanQuery struct {
 	Limit   int
 }
 
-// MetricQuery selects series. Target is a pod or service name (substring for
-// snapshots); Metric is a substring of the metric name. Raw is a query in the
-// backend's own language and is used only by live sources.
+// MetricQuery selects series. Target is part of a pod or service name, and
+// Metric part of the metric name.
 type MetricQuery struct {
 	Window         Window
 	Target, Metric string
-	Raw            string
 }
 
 // The interfaces below are implemented by snapshot and live backends.
@@ -197,17 +195,22 @@ type (
 	ObjectSource interface {
 		Objects(ctx context.Context, q ObjectQuery) ([]Object, error)
 	}
-	// LogSource lists log lines, oldest first.
+	// LogSource lists log lines, oldest first. partial means that the backend
+	// held more than it returned, so counts are only a sample.
 	LogSource interface {
-		Logs(ctx context.Context, q LogQuery) ([]LogLine, error)
+		Logs(ctx context.Context, q LogQuery) (lines []LogLine, partial bool, err error)
 	}
-	// TraceSource lists spans.
+	// TraceSource lists spans. partial is as for LogSource.
 	TraceSource interface {
-		Spans(ctx context.Context, q SpanQuery) ([]Span, error)
+		Spans(ctx context.Context, q SpanQuery) (spans []Span, partial bool, err error)
 	}
 	// MetricSource reads metrics.
 	MetricSource interface {
 		Metrics(ctx context.Context, q MetricQuery) ([]Series, error)
+	}
+	// PromQLSource is a MetricSource that also accepts PromQL.
+	PromQLSource interface {
+		PromQL(ctx context.Context, w Window, expr string) ([]Series, error)
 	}
 	// CommitSource reads recent code or config changes.
 	CommitSource interface {
