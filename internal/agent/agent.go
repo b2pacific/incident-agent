@@ -98,8 +98,8 @@ func Investigate(ctx context.Context, investigator, skeptic llm.Provider, src te
 
 func (r *run) investigate(ctx context.Context, investigator, skeptic llm.Provider) error {
 	src := r.box.Sources()
-	task := fmt.Sprintf("Incident: %s. Data covers %s to %s (UTC). Comparisons of before and after use %s unless you choose another time.",
-		src.Name, src.Window.Start.Format(time.RFC3339), src.Window.End.Format(time.RFC3339), r.box.Onset().Format(time.RFC3339))
+	task := fmt.Sprintf("Incident: %s. Data covers %s to %s (UTC). %s",
+		src.Name, src.Window.Start.Format(time.RFC3339), src.Window.End.Format(time.RFC3339), r.box.Timing())
 	if r.res.Question != "" {
 		task += "\n\nFrom the person on call:\n" + r.res.Question
 	}
@@ -222,7 +222,7 @@ func (r *run) challenge(ctx context.Context, p llm.Provider, d Diagnosis) ([]Ver
 	var out struct {
 		Verdicts []Verdict `json:"verdicts"`
 	}
-	ok, err := w.work(ctx, fmt.Sprintf("The incident began at %s (UTC). The diagnosis to test:\n\n%s\n\nRead the cited evidence with read_evidence, then look for yourself.", r.box.Onset().Format(time.RFC3339), data),
+	ok, err := w.work(ctx, fmt.Sprintf("%s The diagnosis to test:\n\n%s\n\nRead the cited evidence with read_evidence, then look for yourself.", r.box.Timing(), data),
 		func(in json.RawMessage) ([]string, error) {
 			out.Verdicts = nil
 			if err := decodeStrict(in, &out); err != nil {

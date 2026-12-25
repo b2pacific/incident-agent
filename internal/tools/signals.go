@@ -72,9 +72,9 @@ func (b *Toolbox) listAlerts(ctx context.Context, raw json.RawMessage) (string, 
 		if d == "" {
 			d = g.a.Annotations["summary"]
 		}
-		fmt.Fprintf(&main, "%s [%s, %s] began %s, last seen %s, episodes %d: %s\n", strings.TrimSpace(k), g.a.Labels["severity"], g.a.State, clock(g.first), clock(g.last), g.n, oneLine(d, 240))
+		fmt.Fprintf(&main, "%s [%s] began %s, last seen %s, episodes %d: %s\n", strings.TrimSpace(k), strings.TrimPrefix(g.a.Labels["severity"]+", "+g.a.State, ", "), clock(g.first), clock(g.last), g.n, oneLine(d, 240))
 	}
-	out := fmt.Sprintf("Data covers %s to %s. First workload alert: %s.\n", clock(b.src.Window.Start), clock(b.src.Window.End), clock(b.onset)) + main.String()
+	out := fmt.Sprintf("Data covers %s to %s. %s\n", clock(b.src.Window.Start), clock(b.src.Window.End), b.Timing()) + main.String()
 	if main.Len() == 0 {
 		out += "No workload alerts.\n"
 	}
@@ -222,15 +222,15 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 			order = append(order, g)
 		}
 		g.last = l.Time
-		if l.Time.Before(b.onset) {
+		if l.Time.Before(b.healthy) {
 			g.before++
 		} else {
 			g.after++
 		}
 	}
 	// New and growing patterns are the interesting ones.
-	bf := math.Max(b.onset.Sub(w.Start).Minutes(), 1)
-	af := math.Max(w.End.Sub(b.onset).Minutes(), 1)
+	bf := math.Max(b.healthy.Sub(w.Start).Minutes(), 1)
+	af := math.Max(w.End.Sub(b.healthy).Minutes(), 1)
 	score := func(g *group) float64 {
 		r := (float64(g.after)/af + 0.05) / (float64(g.before)/bf + 0.05)
 		return math.Log2(r)*2 + math.Log2(float64(g.before+g.after)+1) + 4*float64(telemetry.SeverityRank(g.l.Severity))
@@ -239,7 +239,7 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 	if in.Contains == "" && in.MinSeverity == "" {
 		s.WriteString(b.coverage("These logs", lines[0].Time, lines[len(lines)-1].Time))
 	}
-	fmt.Fprintf(&s, "%d lines, %d patterns. Before and after refer to %s. New, growing and severe patterns first.\nLines by service:", len(lines), len(order), clock(b.onset))
+	fmt.Fprintf(&s, "%d lines, %d patterns. Before and after refer to %s. New, growing and severe patterns first.\nLines by service:", len(lines), len(order), clock(b.healthy))
 	for _, k := range sortedKeys(perService) {
 		fmt.Fprintf(&s, " %s=%d", orDash(k), perService[k])
 	}
@@ -296,8 +296,8 @@ func (b *Toolbox) coverage(what string, first, last time.Time) string {
 	s := fmt.Sprintf("%s cover %s to %s.", what, clock(first), clock(last))
 	if last.Before(b.onset) {
 		s += " They end before the incident began, so missing data afterwards is NOT evidence of an outage."
-	} else if first.After(b.onset) {
-		s += " They begin after the incident did, so there is no healthy baseline."
+	} else if first.After(b.healthy) {
+		s += " They begin too late to show how things looked before the incident, so there is no healthy baseline."
 	}
 	return s + "\n"
 }

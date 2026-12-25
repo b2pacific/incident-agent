@@ -30,7 +30,11 @@ type Toolbox struct {
 	src    telemetry.Sources
 	ledger *Ledger
 	tools  []Tool
-	onset  time.Time
+	onset  time.Time // first workload alert, or the middle of the period
+	alert  bool      // onset is a real alert
+	// healthy is when the period to compare with ends. Alerts fire minutes
+	// after a fault begins, so it lies before the onset.
+	healthy time.Time
 }
 
 // New offers a tool for each available signal.
@@ -65,13 +69,13 @@ func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, 
 	}
 	if src.Traces != nil {
 		b.add("service_map", "Show calls between services from traces: call count, error rate and p95 latency before and after the incident began.",
-			b.serviceMap, props{"service": str("Only edges touching this service"), "split": str("Time that separates before from after. Defaults to the first alert")})
+			b.serviceMap, props{"service": str("Only edges touching this service"), "split": str("Time that separates before from after. Defaults to shortly before the first alert")})
 		b.add("trace_errors", "Group failing traces by the deepest span that failed, which is usually closest to the cause.",
 			b.traceErrors, props{"service": str("Only failures whose deepest span is in this service"), "start": timeProp, "end": timeProp})
 	}
 	if src.Metrics != nil {
 		p := props{"target": str("Pod or service name, or part of it"), "metric": str("Part of the metric name, such as memory or cpu"),
-			"points": boolean("Show samples over time and not just a before and after summary"), "split": str("Time that separates before from after. Defaults to the first alert"), "start": timeProp, "end": timeProp}
+			"points": boolean("Show samples over time and not just a before and after summary"), "split": str("Time that separates before from after. Defaults to shortly before the first alert"), "start": timeProp, "end": timeProp}
 		b.add("query_metrics", "Compare metrics of a pod or service before and after the incident began. Counters are shown as rates per second. Biggest changes first.",
 			b.queryMetrics, p, "target")
 		if _, ok := src.Metrics.(telemetry.PromQLSource); ok {
@@ -100,6 +104,15 @@ func (b *Toolbox) Sources() telemetry.Sources { return b.src }
 
 // Onset is when the first alert that concerns a workload began.
 func (b *Toolbox) Onset() time.Time { return b.onset }
+
+// Timing tells a model when the incident began, as far as is known.
+func (b *Toolbox) Timing() string {
+	first := "No workload alert began in this period."
+	if b.alert {
+		first = "First workload alert: " + clock(b.onset) + "."
+	}
+	return first + " Tools compare before and after " + clock(b.healthy) + " unless you choose another time, because alerts fire later than the fault."
+}
 
 // Call runs a tool and records its result. The text is ready for the model. A
 // failed call is reported in the text and is not evidence.
@@ -181,14 +194,17 @@ func (b *Toolbox) findOnset(ctx context.Context) error {
 		for _, a := range alerts {
 			// An alert older than the data has no "before" to compare with.
 			if !noise[a.Name] && a.ActiveAt.After(b.src.Window.Start) && !strings.EqualFold(a.Labels["severity"], "info") && (b.onset.IsZero() || a.ActiveAt.Before(b.onset)) {
-				b.onset = a.ActiveAt
+				b.onset, b.alert = a.ActiveAt, true
 			}
 		}
 	}
 	w := b.src.Window
-	if b.onset.IsZero() { // no usable alert: compare halves
+	if !b.alert { // compare halves
 		b.onset = w.Start.Add(w.End.Sub(w.Start) / 2)
+		b.healthy = b.onset
+		return nil
 	}
+	b.healthy = b.onset.Add(-min(5*time.Minute, b.onset.Sub(w.Start)/4))
 	return nil
 }
 
@@ -267,7 +283,7 @@ func (b *Toolbox) time(s string) (time.Time, error) {
 
 func (b *Toolbox) split(s string) (time.Time, error) {
 	if s == "" {
-		return b.onset, nil
+		return b.healthy, nil
 	}
 	return b.time(s)
 }

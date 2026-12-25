@@ -44,12 +44,14 @@ func TestToolsFindTheStory(t *testing.T) {
 		{"related_objects", `{"entity":"shop/Deployment/cart"}`, "exposed by shop/Service/cart"},
 		{"related_objects", `{"entity":"shop/ConfigMap/cart-config"}`, "used by shop/Deployment/cart"},
 		{"get_object", `{"entity":"shop/ConfigMap/cart-config"}`, "data.DB_POOL_SIZE: 2"},
+		{"list_alerts", `{}`, "before and after 2026-01-15T10:02:00Z"},
+		{"object_changes", `{"start":"10:07"}`, "leave out start"},
 		{"search_logs", `{"min_severity":"error"}`, "ERROR cart before=0 after=138"},
 		{"search_logs", `{"service":"cart","raw":true}`, "pool exhausted"},
 		{"search_events", `{"warnings_only":true}`, "OOMKilling shop/Pod/ads-6d5f-x1"},
-		{"service_map", `{}`, "frontend -> cart | before calls=148 errors=0.0%"},
+		{"service_map", `{}`, "frontend -> cart | before calls=128 errors=0.0%"},
 		{"trace_errors", `{}`, "x69 frontend -> cart"},
-		{"query_metrics", `{"target":"cart"}`, "request_errors_total{container=\"cart\",namespace=\"shop\",pod_name=\"cart-7c9b-q2\"}/s before avg 0 | after avg 0.5"},
+		{"query_metrics", `{"target":"cart"}`, "request_errors_total{container=\"cart\",namespace=\"shop\",pod_name=\"cart-7c9b-q2\"}/s before avg 0 | after avg 0.4138"},
 		{"query_metrics", `{"target":"cart","metric":"db_","points":true}`, "10:08:00=2"},
 	} {
 		got, isErr := b.Call(context.Background(), "test", c.tool, json.RawMessage(c.in))

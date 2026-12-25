@@ -283,6 +283,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		}
 	}
 	var changes []change
+	earlier := 0
 	for _, k := range sortedKeys(versions) {
 		cs, err := diffVersions(k, versions[k], in.IncludeStatus)
 		if err != nil {
@@ -296,11 +297,17 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		for _, c := range cs {
 			if w.Contains(c.at) {
 				changes = append(changes, c)
+			} else if c.at.Before(w.Start) {
+				earlier++
 			}
 		}
 	}
+	hint := ""
+	if earlier > 0 && !w.Start.Before(b.healthy) {
+		hint = fmt.Sprintf("%d earlier changes are outside this period. A cause comes before the first alert, so look there too: leave out start.\n", earlier)
+	}
 	if len(changes) == 0 {
-		return "No creations, deletions or edits in this period.\n", nil
+		return "No creations, deletions or edits in this period.\n" + hint, nil
 	}
 	changes = groupInstalls(changes)
 	// Nearest to the onset first: that is where a cause is likely, and it
@@ -308,7 +315,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 	near := func(c change) time.Duration { return b.onset.Sub(c.at).Abs() }
 	sort.SliceStable(changes, func(i, j int) bool { return near(changes[i]) < near(changes[j]) })
 	var s strings.Builder
-	fmt.Fprintf(&s, "%d changes. Closest to the first alert (%s) first. An edit is dated when it was first seen, so it may be slightly earlier.\n", len(changes), clock(b.onset))
+	fmt.Fprintf(&s, "%d changes. Closest to %s first. An edit is dated when it was first seen, so it may be slightly earlier.\n"+hint, len(changes), clock(b.onset))
 	for _, c := range changes {
 		s.WriteString(clock(c.at) + " " + c.text + "\n")
 	}
