@@ -58,7 +58,7 @@ spec:
       containers:
         - name: incident-agent
           image: incident-agent:latest # build it with docker build .
-          args: [serve, -config, /etc/incident-agent/config.yaml, -addr, "0.0.0.0:8080", -dir, /data]
+          args: [serve, -config, /etc/incident-agent/config.yaml, -addr, "0.0.0.0:8080", -dir, /data, -keep, 2160h]
           envFrom: [{secretRef: {name: incident-agent}}]
           ports: [{containerPort: 8080}]
           readinessProbe: {httpGet: {path: /healthz, port: 8080}}

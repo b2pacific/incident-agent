@@ -19,7 +19,7 @@ The agent reads production data and sends parts of it to a model. This page says
 ## What leaves your network
 
 - Tool results go to the model provider you choose. With `ollama:` they stay on your machine.
-- Slack messages contain the alert name, the answer and its summary, but no quotes. The summary is written by the model and can repeat details from logs.
+- Slack messages contain the alert name, the answer and its summary, but no quotes. The summary is written by the model and can repeat details from logs. If an investigation fails, the message says only that; the reason is on the web page.
 - Claude Opus 5.6 needs 30-day data retention at Anthropic. Without that, choose another model with `-model`.
 
 ## Access to give it

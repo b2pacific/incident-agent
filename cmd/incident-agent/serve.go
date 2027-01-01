@@ -36,6 +36,7 @@ func serve(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs.DurationVar(&cfg.Settle, "settle", time.Minute, "wait before starting, so that evidence can arrive")
 	fs.DurationVar(&cfg.Cooldown, "cooldown", 30*time.Minute, "ignore repeats of an alert group for this long")
 	fs.DurationVar(&cfg.Timeout, "timeout", 20*time.Minute, "limit for one investigation")
+	fs.DurationVar(&cfg.Keep, "keep", 0, "delete finished investigations after this long, such as 2160h; 0 keeps them")
 	fs.Float64Var(&cfg.DailyCost, "daily-cost", 50, "start nothing new once 24 hours have cost this many US dollars; 0 for no limit")
 	fs.Usage = func() {
 		_, _ = io.WriteString(stderr, "INCIDENT_AGENT_TOKEN must hold a token of at least 16 characters. SLACK_WEBHOOK_URL is optional.\n\n")

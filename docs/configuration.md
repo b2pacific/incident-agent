@@ -51,6 +51,7 @@ For Ollama, `-context` must fit in memory. When a conversation gets too long, ol
 | `-daily-cost` (serve) | 50 | US dollars in 24 hours |
 | `-queue`, `-workers` (serve) | 20, 1 | waiting and running investigations |
 | `-cooldown` (serve) | 30m | repeats of an alert group are ignored for this long |
+| `-keep` (serve) | 0 | finished investigations are deleted after this long, such as `2160h`; 0 keeps them |
 
 ## Alertmanager
 

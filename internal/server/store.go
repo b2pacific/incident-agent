@@ -51,6 +51,19 @@ func saveRun(dir string, r *Run) error {
 	return writeFile(dir, r.ID, "run.json", data)
 }
 
+// removeRun deletes only what this package writes, and the directory if nothing
+// else is in it. run.json goes last, so that a failure can be tried again.
+func removeRun(dir, id string) error {
+	d := filepath.Join(dir, id)
+	for _, name := range []string{"result.json", "report.html", "result.json.tmp", "report.html.tmp", "run.json.tmp", "run.json"} {
+		if err := os.Remove(filepath.Join(d, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	_ = os.Remove(d) // stays if someone put a file there
+	return nil
+}
+
 func saveResult(dir, id string, res *agent.Result) error {
 	data, err := json.Marshal(res)
 	if err != nil {
@@ -83,11 +96,18 @@ func readFile(dir, id, name string) ([]byte, error) {
 var slackEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 
 // notify posts the answer. Quotes from the evidence stay out of the message,
-// because a channel often has more readers than the logs have.
-func (s *Server) notify(ctx context.Context, r *Run, res *agent.Result) error {
-	text := fmt.Sprintf("*%s*\n%s\n%s", slackEscape.Replace(r.Title), slackEscape.Replace(report.Headline(res.Diagnosis)), slackEscape.Replace(res.Diagnosis.Summary))
+// because a channel often has more readers than the logs have. So does the text
+// of a failure, which can name internal addresses.
+func (s *Server) notify(ctx context.Context, r *Run, res *agent.Result, failure error) error {
+	text, path, label := "*"+slackEscape.Replace(r.Title)+"*\n", "/investigations/"+r.ID, "Evidence and next steps"
+	if failure != nil {
+		text += "The investigation failed, so there is no answer for this alert."
+		path, label = "/", "Reason"
+	} else {
+		text += slackEscape.Replace(report.Headline(res.Diagnosis)) + "\n" + slackEscape.Replace(res.Diagnosis.Summary)
+	}
 	if s.cfg.ExternalURL != "" {
-		text += "\n<" + strings.TrimRight(s.cfg.ExternalURL, "/") + "/investigations/" + r.ID + "|Evidence and next steps>"
+		text += "\n<" + strings.TrimRight(s.cfg.ExternalURL, "/") + path + "|" + label + ">"
 	}
 	body, err := json.Marshal(map[string]string{"text": text})
 	if err != nil {

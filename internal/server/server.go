@@ -35,6 +35,7 @@ type Config struct {
 	Settle      time.Duration // wait before starting, so that evidence can arrive
 	Cooldown    time.Duration // ignore repeats of an alert group for this long, default 30m
 	Timeout     time.Duration // for one investigation, default 20m
+	Keep        time.Duration // delete finished investigations after this long, at least 24h; 0 keeps them
 	DailyCost   float64       // stop starting investigations after this many US dollars in 24 hours; 0 means no limit
 	SlackURL    string        // incoming webhook; empty turns it off
 	ExternalURL string        // address of this server, for links in messages
@@ -83,6 +84,9 @@ func New(cfg Config) (*Server, error) {
 	if len(cfg.Token) < 16 {
 		return nil, errors.New("the server token must have at least 16 characters")
 	}
+	if cfg.Keep != 0 && cfg.Keep < 24*time.Hour { // the daily cost is added up from stored runs
+		return nil, errors.New("investigations must be kept for at least 24 hours")
+	}
 	def := func(d *time.Duration, v time.Duration) {
 		if *d <= 0 {
 			*d = v
@@ -108,6 +112,7 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 	}
+	s.prune()
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	s.mux.Handle("POST /webhook/alertmanager", s.auth(s.webhook))
 	s.mux.Handle("GET /{$}", s.auth(s.index))
@@ -194,6 +199,9 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 	if len(names) == 0 || n.GroupKey == "" {
 		reply(w, http.StatusOK, "nothing is firing", "")
 		return
+	}
+	if first.IsZero() { // without a start, the period would begin in the year 1
+		first = time.Now()
 	}
 	run := &Run{ID: newID(), Title: title(names, n.CommonLabels), Group: n.GroupKey, State: queued, Created: time.Now().UTC(), First: first.UTC()}
 
@@ -307,8 +315,9 @@ func (s *Server) run(ctx context.Context, id string) {
 			c.insufficient++
 		}
 	})
-	if err == nil && s.cfg.SlackURL != "" {
-		if err := s.notify(ctx, r, res); err != nil {
+	s.prune()
+	if ctx.Err() == nil && s.cfg.SlackURL != "" { // silence would look like work in progress
+		if err := s.notify(ctx, r, res, err); err != nil {
 			s.cfg.Log.Error("notify Slack", "id", id, "err", err)
 			s.count(func(c *counters) { c.slackErrors++ })
 		}
@@ -335,6 +344,25 @@ func (s *Server) update(r *Run, f func()) {
 	f()
 	if err := saveRun(s.cfg.Dir, r); err != nil {
 		s.cfg.Log.Error("save run", "id", r.ID, "err", err)
+	}
+}
+
+// prune deletes investigations that are older than the configured age.
+func (s *Server) prune() {
+	if s.cfg.Keep == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, r := range s.runs {
+		if r.State != done && r.State != failed || time.Since(r.Finished) < s.cfg.Keep {
+			continue
+		}
+		if err := removeRun(s.cfg.Dir, id); err != nil {
+			s.cfg.Log.Error("delete old investigation", "id", id, "err", err)
+			continue
+		}
+		delete(s.runs, id)
 	}
 }
 
