@@ -73,3 +73,5 @@ The server reads its token from `INCIDENT_AGENT_TOKEN` and an optional Slack add
 ```sh
 claude mcp add incident -- incident-agent mcp -config /path/to/config.yaml -last 2h
 ```
+
+The period moves along during a session: `-last 2h` always means the two hours before the call.

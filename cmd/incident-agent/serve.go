@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -94,13 +95,40 @@ func serveMCP(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	src, err := where.open()
+	open, err := where.opener()
 	if err != nil {
 		return err
 	}
-	box, err := tools.New(ctx, src, &tools.Ledger{})
+	boxes := &freshBox{open: open, ledger: &tools.Ledger{}, maxAge: time.Minute}
+	box, err := boxes.get(ctx)
 	if err != nil {
 		return err
 	}
-	return mcpserver.New(box, version).Run(ctx, &mcp.StdioTransport{})
+	return mcpserver.New(box, boxes.get, version).Run(ctx, &mcp.StdioTransport{})
+}
+
+// freshBox renews a toolbox, so that "the last hour" stays true. The ledger
+// stays the same, and with it the evidence IDs.
+type freshBox struct {
+	open   func() telemetry.Sources
+	ledger *tools.Ledger
+	maxAge time.Duration
+
+	mu  sync.Mutex
+	at  time.Time
+	box *tools.Toolbox
+}
+
+func (f *freshBox) get(ctx context.Context) (*tools.Toolbox, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.box != nil && time.Since(f.at) < f.maxAge {
+		return f.box, nil
+	}
+	box, err := tools.New(ctx, f.open(), f.ledger)
+	if err != nil {
+		return nil, err
+	}
+	f.box, f.at = box, time.Now()
+	return box, nil
 }

@@ -27,7 +27,7 @@ func TestToolsOverMCP(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, b := mcp.NewInMemoryTransports()
-	if _, err := New(box, "test").Connect(ctx, a, nil); err != nil {
+	if _, err := New(box, func(context.Context) (*tools.Toolbox, error) { return box, nil }, "test").Connect(ctx, a, nil); err != nil {
 		t.Fatal(err)
 	}
 	c, err := mcp.NewClient(&mcp.Implementation{Name: "t"}, nil).Connect(ctx, b, nil)

@@ -136,30 +136,47 @@ func (f *sourceFlags) add(fs *flag.FlagSet) {
 }
 
 func (f *sourceFlags) open() (telemetry.Sources, error) {
+	now, err := f.opener()
+	if err != nil {
+		return telemetry.Sources{}, err
+	}
+	return now(), nil
+}
+
+// opener returns a function that gives the sources for the period that ends
+// when it is called. A recorded incident is always the same.
+func (f *sourceFlags) opener() (func() telemetry.Sources, error) {
 	if (f.snapshot == "") == (f.config == "") {
-		return telemetry.Sources{}, errors.New("give either -snapshot or -config")
+		return nil, errors.New("give either -snapshot or -config")
 	}
 	if f.snapshot != "" {
-		return snapshot.Open(f.snapshot)
+		src, err := snapshot.Open(f.snapshot)
+		return func() telemetry.Sources { return src }, err
 	}
 	c, err := config.Load(f.config)
 	if err != nil {
-		return telemetry.Sources{}, err
+		return nil, err
 	}
 	open, err := c.Open()
 	if err != nil {
-		return telemetry.Sources{}, err
+		return nil, err
 	}
-	w := config.Last(f.last)
+	var since time.Time
 	if f.since != "" {
-		if w.Start, err = time.Parse(time.RFC3339, f.since); err != nil {
-			return telemetry.Sources{}, fmt.Errorf("-since: %w", err)
+		if since, err = time.Parse(time.RFC3339, f.since); err != nil {
+			return nil, fmt.Errorf("-since: %w", err)
 		}
-		if !w.Start.Before(w.End) {
-			return telemetry.Sources{}, errors.New("-since must be in the past")
+		if !since.Before(time.Now()) {
+			return nil, errors.New("-since must be in the past")
 		}
 	}
-	return open(f.name, w), nil
+	return func() telemetry.Sources {
+		w := config.Last(f.last)
+		if !since.IsZero() {
+			w.Start = since
+		}
+		return open(f.name, w)
+	}, nil
 }
 
 func save(dir string, res *agent.Result) error {

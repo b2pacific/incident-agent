@@ -7,6 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/b2pacific/incident-agent/internal/config"
+	"github.com/b2pacific/incident-agent/internal/telemetry"
+	"github.com/b2pacific/incident-agent/internal/tools"
 )
 
 func run(t *testing.T, args ...string) (stdout, stderr string, err error) {
@@ -64,5 +69,28 @@ func TestScenarioSplits(t *testing.T) {
 		if got, err := scenarios(split); err != nil || len(got) != want {
 			t.Errorf("%s: %v, %v; want %d", split, got, err, want)
 		}
+	}
+}
+
+func TestPeriodMovesAlong(t *testing.T) {
+	opened := 0
+	f := &freshBox{ledger: &tools.Ledger{}, maxAge: time.Hour, open: func() telemetry.Sources {
+		opened++
+		return telemetry.Sources{Window: config.Last(time.Hour)}
+	}}
+	get := func() *tools.Toolbox {
+		b, err := f.get(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	first := get()
+	if get() != first || opened != 1 {
+		t.Errorf("opened %d times within the hour", opened)
+	}
+	f.at = f.at.Add(-2 * time.Hour)
+	if b := get(); !b.Sources().Window.End.After(first.Sources().Window.End) {
+		t.Error("the period did not move")
 	}
 }
