@@ -42,8 +42,22 @@ try() { # NAME JSON TEXT
 }
 sleep 62 # writes in the first minute count as part of creating an object
 k -n shop patch configmap cart-config -p '{"data":{"DB_POOL_SIZE":"2"}}' >/dev/null
+revision() { # waits until the rollout has begun
+	k -n shop wait deployment cart --for=jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}'="$1" --timeout=30s >/dev/null
+}
+k -n shop set env deployment cart DB_PASSWORD=correct-horse >/dev/null
+revision 2
+k -n shop set image deployment cart cart=registry.invalid/cart:v3 >/dev/null
+revision 3
+k -n shop rollout undo deployment cart --to-revision=1 >/dev/null
+revision 4
 try list_objects '{"namespace":"shop"}' Deployment
 try object_changes '{"namespace":"shop"}' 'WRITTEN shop/ConfigMap/cart-config by kubectl-patch, fields: data.DB_POOL_SIZE'
+try object_changes '{"kind":"Deployment","name":"cart"}' 'ROLLOUT shop/Deployment/cart revision 2 -> 3'
+try object_changes '{"kind":"Deployment","name":"cart"}' 'containers\[cart\].image: registry.invalid/cart:v2 -> registry.invalid/cart:v3'
+try object_changes '{"kind":"Deployment","name":"cart"}' 'revision 3 -> 4, .*going back to the template of revision 1'
+if echo "$out" | grep -q correct-horse; then fail "object_changes shows a password"; fi
+echo "ok   object_changes hides the password"
 try search_events '{"namespace":"shop","warnings_only":true}' registry.invalid
 try get_object '{"entity":"shop/ConfigMap/cart-config"}' 'DB_POOL_SIZE: 2'
 try list_objects '{"kind":"Secret"}' 'No '

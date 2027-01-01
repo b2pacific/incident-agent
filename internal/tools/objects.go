@@ -275,6 +275,7 @@ type change struct {
 	at      time.Time
 	after   time.Time // for an edit seen only later: it happened between after and at
 	text    string
+	of      string // the object, for an edit or a rollout
 	created string // set for a plain creation, which can be grouped
 }
 
@@ -309,7 +310,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 			end = o.Seen
 		}
 	}
-	var changes []change
+	var all, changes []change
 	earlier, later := 0, 0
 	for _, k := range sortedKeys(versions) {
 		cs, err := diffVersions(k, versions[k], in.IncludeStatus)
@@ -320,15 +321,28 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		if err != nil {
 			return "", err
 		}
-		cs = append(cs, writes...)
-		for _, c := range cs {
-			if w.Contains(c.at) || !c.after.IsZero() && c.after.Before(w.End) && c.at.After(w.Start) {
-				changes = append(changes, c)
-			} else if c.at.Before(w.Start) {
-				earlier++
-			} else {
-				later++
-			}
+		all = append(append(all, cs...), writes...)
+	}
+	if in.Kind == "" || strings.EqualFold(in.Kind, "Deployment") || strings.EqualFold(in.Kind, "ReplicaSet") {
+		// Asked for separately, because the filters can leave out the ReplicaSets.
+		sets, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: in.Namespace, Kind: "ReplicaSet"})
+		if err = b.saw("objects", err); err != nil {
+			return "", err
+		}
+		named := telemetry.ObjectQuery{Name: in.Name}
+		rolls, err := rollouts(sets, func(d, rs telemetry.Entity) bool { return named.Match(d) || named.Match(rs) })
+		if err != nil {
+			return "", err
+		}
+		all = append(all, newRollouts(rolls, all)...)
+	}
+	for _, c := range all {
+		if w.Contains(c.at) || !c.after.IsZero() && c.after.Before(w.End) && c.at.After(w.Start) {
+			changes = append(changes, c)
+		} else if c.at.Before(w.Start) {
+			earlier++
+		} else {
+			later++
 		}
 	}
 	hint := ""
@@ -425,23 +439,9 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 		flatten("", m, cur)
 		flatten("", raw, curRaw)
 		if prev != nil {
-			var d []string
-			for _, k := range union(prev, cur) {
-				if prevRaw[k] == curRaw[k] || cur[k] == redact.Omitted || strings.HasSuffix(k, "deployment.kubernetes.io/revision") || strings.HasPrefix(k, "metadata.deletion") {
-					continue
-				}
-				if prev[k] == cur[k] { // a new password can be the cause
-					d = append(d, k+" (the value changed, but is masked)") // without a colon, which would mask this note too
-					continue
-				}
-				a, z := around(prev[k], cur[k])
-				d = append(d, fmt.Sprintf("%s: %s -> %s", k, orNone(a), orNone(z)))
-			}
+			d := fieldDiff(prev, prevRaw, cur, curRaw)
 			if len(d) > 0 {
-				if len(d) > 25 {
-					d = append(d[:25], fmt.Sprintf("and %d more fields", len(d)-25))
-				}
-				out = append(out, change{at: o.Seen, after: vs[i-1].Seen, text: "EDITED " + name + "\n    " + strings.Join(d, "\n    ")})
+				out = append(out, change{of: name, at: o.Seen, after: vs[i-1].Seen, text: "EDITED " + name + "\n    " + strings.Join(d, "\n    ")})
 			}
 		}
 		prev, prevRaw = cur, curRaw
@@ -449,10 +449,30 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 	return out, nil
 }
 
+// fieldDiff compares the raw values and shows the masked ones.
+func fieldDiff(prev, prevRaw, cur, curRaw map[string]string) []string {
+	var d []string
+	for _, k := range union(prev, cur) {
+		if prevRaw[k] == curRaw[k] || cur[k] == redact.Omitted || strings.HasSuffix(k, revisionKey) || strings.HasPrefix(k, "metadata.deletion") {
+			continue
+		}
+		if prev[k] == cur[k] { // a new password can be the cause
+			d = append(d, k+" (the value changed, but is masked)") // without a colon, which would mask this note too
+			continue
+		}
+		a, z := around(prev[k], cur[k])
+		d = append(d, fmt.Sprintf("%s: %s -> %s", k, orNone(a), orNone(z)))
+	}
+	if len(d) > 25 {
+		d = append(d[:25], fmt.Sprintf("and %d more fields", len(d)-25))
+	}
+	return d
+}
+
 // lastWrites reads who last wrote which fields from the object's own
 // bookkeeping. It reveals edits made before the first observation, and is all
-// there is on a live cluster, which keeps no history. Values before the edit
-// are not recorded there.
+// there is on a live cluster, except for rollouts. Values before the edit are
+// not recorded there.
 func lastWrites(name string, vs []telemetry.Object) ([]change, error) {
 	var m struct {
 		Metadata struct {
