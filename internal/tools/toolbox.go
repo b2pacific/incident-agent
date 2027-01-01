@@ -93,7 +93,7 @@ func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, 
 			b.withGaps(b.listObjects), props{"namespace": str("Exact namespace"), "kind": str("Object kind, such as Deployment"), "name": str("Part of the name")})
 		b.add("get_object", "Show the manifest of one Kubernetes object as last seen, without server bookkeeping. Secrets are masked.",
 			b.getObject, props{"entity": str("namespace/Kind/name; use cluster as the namespace of cluster-scoped objects")}, "entity")
-		b.add("object_changes", "Show what was created, deleted or edited, with field-level before and after values. The best tool for finding a change that caused an incident.",
+		b.add("object_changes", "Show what was created, deleted or edited, with field-level before and after values. For Deployments, a ROLLOUT line compares the pod templates of two revisions. The best tool for finding a change that caused an incident.",
 			b.withGaps(b.objectChanges), props{"namespace": str("Exact namespace"), "kind": str("Object kind"), "name": str("Part of the name"), "include_status": boolean("Also show changes to status fields"), "start": timeProp, "end": timeProp})
 		b.add("related_objects", "Show how one object connects to others: owners, children, services that select it, config it mounts, and the policies, quotas and autoscalers that affect it.",
 			b.withGaps(b.relatedObjects), props{"entity": str("namespace/Kind/name")}, "entity")

@@ -25,7 +25,7 @@ profiles:                   # services with net/http/pprof
   cart: http://cart:6060
 ```
 
-A live cluster keeps no history of its objects. The agent sees who last wrote which fields and when, but not the old values. A Git repository of your manifests fills that gap.
+A live cluster keeps old versions of one thing only: the pod templates of Deployments, in their old ReplicaSets. From these the agent shows what each rollout changed, as far back as `revisionHistoryLimit` allows (10 by default). For all other objects, such as ConfigMaps and StatefulSets, it sees who last wrote which fields and when, but not the old values. A Git repository of your manifests fills that gap.
 
 ## Models
 

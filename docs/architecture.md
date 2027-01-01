@@ -37,7 +37,7 @@ alert or question
 
 ## Decisions
 
-**The tools do the arithmetic.** A model reads a million log lines badly. `search_logs` groups them into patterns and counts each before and after the incident. `object_changes` compares versions field by field. `trace_errors` finds the deepest span that failed.
+**The tools do the arithmetic.** A model reads a million log lines badly. `search_logs` groups them into patterns and counts each before and after the incident. `object_changes` compares versions field by field, and the pod templates of each rollout of a Deployment. `trace_errors` finds the deepest span that failed.
 
 **Alerts fire late.** "Before" ends up to five minutes before the first alert, because rate windows and `for:` clauses delay it. Without this, the first minutes of the failure count as healthy.
 
