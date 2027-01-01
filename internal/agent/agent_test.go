@@ -257,3 +257,30 @@ func TestRefutationStandsWhenTheSecondCheckFails(t *testing.T) {
 		t.Errorf("causes = %+v", c)
 	}
 }
+
+type noAlerts struct{}
+
+func (noAlerts) Alerts(context.Context, telemetry.Window) ([]telemetry.Alert, error) {
+	return nil, errors.New("prometheus: connection refused")
+}
+
+func TestReportNamesSourcesThatWereDown(t *testing.T) {
+	src := source(t)
+	src.Alerts = noAlerts{}
+	var first Step
+	p := script(t, []llm.ToolCall{changes, right}, []llm.ToolCall{rule(fixture.Cause, Upheld)})
+	r, err := Investigate(context.Background(), p, p, src, "", Config{Progress: func(s Step) {
+		if first.Action == "" {
+			first = s
+		}
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c := r.Diagnosis.Causes; len(c) != 1 || c[0].Confidence != "high" || len(r.Notes) != 1 || !strings.Contains(r.Notes[0], "alerts (prometheus: connection refused)") {
+		t.Errorf("notes=%v causes=%+v", r.Notes, c)
+	}
+	if !strings.Contains(first.Result, "connection refused") {
+		t.Errorf("the first step was %+v, want the outage", first)
+	}
+}

@@ -173,7 +173,7 @@ func check(ctx context.Context, d *Diagnosis, box *tools.Toolbox, l *tools.Ledge
 			return nil, err
 		}
 		if !ok {
-			add("%s does not exist; use list_objects to find the exact name", c.Entity)
+			add("%s was not found; use list_objects to find the exact name", c.Entity)
 		}
 		if len(c.Claims) == 0 {
 			add("%s has no claims", c.Entity)

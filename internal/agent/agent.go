@@ -106,7 +106,13 @@ func Investigate(ctx context.Context, investigator, skeptic llm.Provider, src te
 	}
 	ctx, cancel := context.WithCancel(ctx) // ends what a provider keeps running
 	defer cancel()
+	for _, d := range box.Down() { // so that a wrong address is noticed at once
+		r.step(Step{By: "program", Action: "read", Result: "error: " + d})
+	}
 	err = r.investigate(ctx, investigator, skeptic)
+	if down := box.Down(); len(down) > 0 {
+		r.res.Notes = append(r.res.Notes, "Some sources could not be read, so evidence may be missing: "+strings.Join(down, "; "))
+	}
 	r.res.Seconds = time.Since(r.res.Started).Seconds()
 	r.res.Evidence = ledger.All()
 	return r.res, err

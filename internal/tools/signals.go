@@ -25,6 +25,7 @@ func (b *Toolbox) listAlerts(ctx context.Context, raw json.RawMessage) (string, 
 		return "", err
 	}
 	alerts, err := b.src.Alerts.Alerts(ctx, w)
+	err = b.saw("alerts", err)
 	if err != nil {
 		return "", err
 	}
@@ -105,6 +106,7 @@ func (b *Toolbox) searchEvents(ctx context.Context, raw json.RawMessage) (string
 		return "", err
 	}
 	events, err := b.src.Events.Events(ctx, telemetry.EventQuery{Window: w, Namespace: in.Namespace, Kind: in.Kind, Name: in.Name, Reason: in.Reason, WarningsOnly: in.WarningsOnly})
+	err = b.saw("events", err)
 	if err != nil {
 		return "", err
 	}
@@ -194,6 +196,7 @@ func (b *Toolbox) searchLogs(ctx context.Context, raw json.RawMessage) (string, 
 		q.Limit = 60
 	}
 	lines, partial, err := b.src.Logs.Logs(ctx, q)
+	err = b.saw("logs", err)
 	if err != nil {
 		return "", err
 	}
@@ -311,6 +314,7 @@ func (b *Toolbox) coverage(what string, first, last time.Time) string {
 
 func (b *Toolbox) edges(ctx context.Context, split time.Time) ([]*edge, string, error) {
 	spans, partial, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: b.src.Window})
+	err = b.saw("traces", err)
 	if err != nil {
 		return nil, "", err
 	}
@@ -427,6 +431,7 @@ func (b *Toolbox) traceErrors(ctx context.Context, raw json.RawMessage) (string,
 		return "", err
 	}
 	spans, partial, err := b.src.Traces.Spans(ctx, telemetry.SpanQuery{Window: w})
+	err = b.saw("traces", err)
 	if err != nil {
 		return "", err
 	}
@@ -534,6 +539,7 @@ func (b *Toolbox) queryMetrics(ctx context.Context, raw json.RawMessage) (string
 		return "", err
 	}
 	series, err := b.src.Metrics.Metrics(ctx, telemetry.MetricQuery{Window: w, Target: in.Target, Metric: in.Metric})
+	err = b.saw("metrics", err)
 	if err != nil {
 		return "", err
 	}
@@ -689,6 +695,7 @@ func (b *Toolbox) listCommits(ctx context.Context, raw json.RawMessage) (string,
 		}
 	}
 	cs, err := b.src.Commits.Commits(ctx, w)
+	err = b.saw("commits", err)
 	if err != nil {
 		return "", err
 	}

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/b2pacific/incident-agent/internal/redact"
@@ -36,6 +37,40 @@ type Toolbox struct {
 	// healthy is when the period to compare with ends. Alerts fire minutes
 	// after a fault begins, so it lies before the onset.
 	healthy time.Time
+	told    bool // onset comes from whoever asked, not from the alerts
+
+	mu   sync.Mutex
+	down map[string]string // sources whose last read failed, and why
+}
+
+// saw notes whether a source could be read, and tells the model how to go on if
+// not.
+func (b *Toolbox) saw(source string, err error) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if err == nil {
+		delete(b.down, source)
+		return nil
+	}
+	if errors.Is(err, context.Canceled) { // the investigation ended, not the source
+		return err
+	}
+	if b.down == nil {
+		b.down = map[string]string{}
+	}
+	b.down[source] = oneLine(redact.Text(plain(err.Error())), 300)
+	return fmt.Errorf("%w\nThe %s could not be read. That says nothing about the incident. Go on with the other tools, and say in your answer what you could not check", err, source)
+}
+
+// Down lists the sources that failed when they were last read.
+func (b *Toolbox) Down() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var out []string
+	for _, k := range sortedKeys(b.down) {
+		out = append(out, k+" ("+b.down[k]+")")
+	}
+	return out
 }
 
 // New offers a tool for each available signal.
@@ -109,8 +144,16 @@ func (b *Toolbox) Onset() time.Time { return b.onset }
 // Timing tells a model when the incident began, as far as is known.
 func (b *Toolbox) Timing() string {
 	first := "No workload alert began in this period."
-	if b.alert {
+	b.mu.Lock()
+	_, blind := b.down["alerts"]
+	b.mu.Unlock()
+	switch {
+	case b.told:
+		first = "The first alert was reported to have begun at " + clock(b.onset) + "."
+	case b.alert:
 		first = "First workload alert: " + clock(b.onset) + "."
+	case blind:
+		first = "The alerts could not be read, so it is not known when the incident began."
 	}
 	return first + " Tools compare before and after " + clock(b.healthy) + " unless you choose another time, because alerts fire later than the fault."
 }
@@ -150,43 +193,53 @@ func (b *Toolbox) Start(ctx context.Context, by, name string, in json.RawMessage
 	return fixed(fmt.Sprintf("Error: there is no tool named %q", name), true)
 }
 
-// HasEntity reports whether an entity is known. Without an object inventory,
-// a service seen in traces, logs or alerts counts.
+// HasEntity reports whether an entity is known. Without an object inventory, or
+// while it cannot be read, a name seen in the evidence counts.
 func (b *Toolbox) HasEntity(ctx context.Context, e telemetry.Entity) (bool, error) {
 	if b.src.Objects != nil {
-		ns := e.Namespace
-		if ns == telemetry.ClusterScope {
-			ns = ""
+		ok, err := b.inventory(ctx, e)
+		if b.saw("objects", err) == nil {
+			return ok, nil
 		}
-		if strings.EqualFold(e.Kind, "Namespace") { // recordings often lack the namespace itself
-			objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: e.Name})
-			return len(objs) > 0, err
+		if ctx.Err() != nil {
+			return false, ctx.Err()
 		}
-		objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Kind: e.Kind, Name: e.Name, Exact: true})
-		if err != nil {
-			return false, err
-		}
-		for _, o := range objs {
-			if o.Entity.Namespace == ns {
-				return true, nil
-			}
-		}
-		if b.src.Events == nil {
-			return false, nil
-		}
-		evs, err := b.src.Events.Events(ctx, telemetry.EventQuery{Namespace: ns, Kind: e.Kind, Name: e.Name})
-		if err != nil {
-			return false, err
-		}
-		for _, ev := range evs {
-			if ev.Object.Name == e.Name {
-				return true, nil
-			}
-		}
-		return false, nil
 	}
 	for _, ev := range b.ledger.All() {
 		if strings.Contains(normalise(ev.Output), strings.ToLower(e.Name)) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (b *Toolbox) inventory(ctx context.Context, e telemetry.Entity) (bool, error) {
+	ns := e.Namespace
+	if ns == telemetry.ClusterScope {
+		ns = ""
+	}
+	if strings.EqualFold(e.Kind, "Namespace") { // recordings often lack the namespace itself
+		objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: e.Name})
+		return len(objs) > 0, err
+	}
+	objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Kind: e.Kind, Name: e.Name, Exact: true})
+	if err != nil {
+		return false, err
+	}
+	for _, o := range objs {
+		if o.Entity.Namespace == ns {
+			return true, nil
+		}
+	}
+	if b.src.Events == nil {
+		return false, nil
+	}
+	evs, err := b.src.Events.Events(ctx, telemetry.EventQuery{Namespace: ns, Kind: e.Kind, Name: e.Name})
+	if err != nil {
+		return false, err
+	}
+	for _, ev := range evs {
+		if ev.Object.Name == e.Name {
 			return true, nil
 		}
 	}
@@ -205,7 +258,12 @@ func (b *Toolbox) findOnset(ctx context.Context) error {
 	if b.src.Alerts != nil {
 		alerts, err := b.src.Alerts.Alerts(ctx, b.src.Window)
 		if err != nil {
-			return fmt.Errorf("read alerts: %w", err)
+			s := b.src
+			alone := s.Events == nil && s.Objects == nil && s.Logs == nil && s.Traces == nil && s.Commits == nil && s.Profiles == nil
+			if ctx.Err() != nil || alone { // metrics come from the same server
+				return fmt.Errorf("read alerts: %w", err)
+			}
+			_ = b.saw("alerts", err) // an outage of one source is no reason to ignore the others
 		}
 		for _, a := range alerts {
 			// An alert older than the data has no "before" to compare with.
@@ -215,6 +273,9 @@ func (b *Toolbox) findOnset(ctx context.Context) error {
 		}
 	}
 	w := b.src.Window
+	if t := b.src.Began; !b.alert && t.After(w.Start) && t.Before(w.End) {
+		b.onset, b.alert, b.told = t, true, true
+	}
 	if !b.alert { // compare halves
 		b.onset = w.Start.Add(w.End.Sub(w.Start) / 2)
 		b.healthy = b.onset

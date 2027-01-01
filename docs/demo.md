@@ -32,4 +32,4 @@ Open http://127.0.0.1:18080 with any user name and the password `demo-token-for-
 
 Switch on `harmless` and another fault together to see if the agent blames the wrong commit. `make demo-down` removes everything.
 
-`deploy/demo/check.sh` runs the pool fault and checks every signal without a model. CI runs it.
+`deploy/demo/check.sh` runs the pool fault and checks every signal without a model, also while Prometheus is down. CI runs it.
