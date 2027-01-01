@@ -61,6 +61,30 @@ func Load(path string) (*Config, error) {
 	if err := d.Decode(&c); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	// An empty section reads as an absent one, and its tools would be missing
+	// without a word.
+	var sections map[string]any
+	if err := yaml.Unmarshal(data, &sections); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if v, ok := sections["kubernetes"]; ok && v == nil {
+		c.Kubernetes = &Kubernetes{} // inside a cluster there is nothing to fill in
+	}
+	urls := map[string]string{}
+	if c.Prometheus != nil {
+		urls["prometheus"] = c.Prometheus.URL
+	}
+	if c.Loki != nil {
+		urls["loki"] = c.Loki.URL
+	}
+	if c.Jaeger != nil {
+		urls["jaeger"] = c.Jaeger.URL
+	}
+	for _, name := range []string{"prometheus", "loki", "jaeger"} {
+		if _, ok := sections[name]; ok && urls[name] == "" {
+			return nil, fmt.Errorf("%s: %s needs a url; remove the section to go without it", path, name)
+		}
+	}
 	return &c, nil
 }
 
