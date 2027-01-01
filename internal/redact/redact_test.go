@@ -43,3 +43,29 @@ func TestManifest(t *testing.T) {
 		t.Errorf("got %s", s)
 	}
 }
+
+func TestTextMasksWholeValues(t *testing.T) {
+	for _, in := range []string{
+		"redis://:hunter22@cache:6379", `{"msg":"{\"password\":\"hunter22\"}"}`, `password="correct hunter22"`,
+		`"password": "abc,hunter22"`, `token: 'a b hunter22'`, `"secret":"a\"hunter22"`,
+	} {
+		got := Text(in)
+		if !strings.Contains(got, mask) || strings.Contains(got, "hunter22") {
+			t.Errorf("Text(%q) = %q", in, got)
+		}
+		if again := Text(got); again != got {
+			t.Errorf("masking twice changes %q to %q", got, again)
+		}
+	}
+	if got := Text(`{"password":"x","level":"error"}`); !strings.Contains(got, `"level":"error"`) {
+		t.Errorf("masked too much: %s", got)
+	}
+}
+
+func TestManifestMasksKeysButNotReferences(t *testing.T) {
+	m := map[string]any{"kind": "ConfigMap", "data": map[string]any{"DB_PASSWORD": "hunter", "POOL": "5"}, "spec": map[string]any{"secretName": "cart-db"}}
+	Manifest(m)
+	if s := fmt.Sprint(m); strings.Contains(s, "hunter") || !strings.Contains(s, "POOL:5") || !strings.Contains(s, "secretName:cart-db") {
+		t.Errorf("got %s", s)
+	}
+}

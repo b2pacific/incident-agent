@@ -10,7 +10,7 @@ The agent reads production data and sends parts of it to a model. This page says
 - The prompts mark tool results as data, and the skeptic reads the evidence again in a separate conversation. This makes manipulation harder. It does not rule it out.
 - Reports escape all evidence, and pages load nothing from other hosts.
 
-**Credentials in telemetry.** Tool results pass through a filter that masks common key formats, passwords in URLs, and values under names such as `password` or `token`. Kubernetes Secrets are never requested. The filter works on patterns, so it will miss a secret that looks like ordinary text. Keep secrets out of logs.
+**Credentials in telemetry.** Tool results pass through a filter that masks common key formats, passwords in URLs, and values under names such as `password` or `token`. If such a value changes, the agent learns that it did, but not the values. Kubernetes Secrets are never requested. The filter works on patterns, so it will miss a secret that looks like ordinary text. Keep secrets out of logs.
 
 **The web server.** Everything except `/healthz` needs the token. Bodies are limited to 4 MB, repeats of an alert group are ignored, the queue has a limit, and `-daily-cost` stops an alert storm from running up a bill. The server does not speak TLS, so put it behind something that does.
 
