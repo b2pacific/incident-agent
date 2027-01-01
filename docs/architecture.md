@@ -31,7 +31,7 @@ alert or question
 4. **Checks.** Go code confirms that each quote is in the cited result and each entity exists. If not, the diagnosis goes back with the list of problems.
 5. **Skeptic.** A second conversation, which has not seen the investigator's reasoning, tries to break the diagnosis with the same tools. It must cite evidence to refute.
 6. **Answer.** If the skeptic objects, the investigator gets one chance to defend, change or withdraw. The skeptic then rules again.
-7. **Gate.** A refuted cause is never reported as the cause. An unproven one is reported with low confidence.
+7. **Gate.** A refuted cause is never reported as the cause. If the skeptic cannot finish its second ruling, what it refuted in the first stays refuted. An unproven one is reported with low confidence.
 
 "Insufficient evidence" is a normal result. It must say which data would settle the question.
 

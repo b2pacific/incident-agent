@@ -239,3 +239,21 @@ func TestStrictFailsWithTheSkeptic(t *testing.T) {
 		}
 	}
 }
+
+func TestRefutationStandsWhenTheSecondCheckFails(t *testing.T) {
+	r := investigate(t, script(t,
+		[]llm.ToolCall{oom, blame(fixture.Decoy, "E1", oomQuote), blame(fixture.Decoy, "E1", oomQuote)},
+		[]llm.ToolCall{rule(fixture.Decoy, Refuted, Citation{"E1", oomQuote})}, // and no replies for a second skeptic
+	), Config{})
+	if d := r.Diagnosis; d.Outcome != Insufficient || len(d.Causes) != 0 || len(d.Rejected) != 1 || len(r.Notes) != 1 {
+		t.Errorf("notes=%v diagnosis=%+v", r.Notes, d)
+	}
+	// A new cause was never refuted, so it is kept, with low confidence.
+	r = investigate(t, script(t,
+		[]llm.ToolCall{oom, blame(fixture.Decoy, "E1", oomQuote), changes, blame(fixture.Cause, "E2", "data.DB_POOL_SIZE: 50 -> 2")},
+		[]llm.ToolCall{rule(fixture.Decoy, Refuted, Citation{"E1", oomQuote})},
+	), Config{})
+	if c := r.Diagnosis.Causes; len(c) != 1 || c[0].Entity != fixture.Cause || c[0].Confidence != "low" {
+		t.Errorf("causes = %+v", c)
+	}
+}
