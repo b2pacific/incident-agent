@@ -242,6 +242,12 @@ func (c *codeChat) start(ctx context.Context) (err error) {
 	if effort == "" {
 		effort = "medium"
 	}
+	ctx, kill := context.WithCancel(ctx)
+	defer func() {
+		if err != nil {
+			kill()
+		}
+	}()
 	cmd := exec.CommandContext(ctx, claudeBinary, "--print", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", // #nosec G204 -- fixed program
 		"--model", c.p.model, "--effort", effort, "--system-prompt", c.system,
 		"--tools", "", "--allowedTools", "mcp__"+mcpName, "--strict-mcp-config", "--mcp-config", file,
@@ -264,7 +270,11 @@ func (c *codeChat) start(ctx context.Context) (err error) {
 	c.stdin = in
 	go func() {
 		readErr := c.read(ctx, out)
+		if readErr != nil { // it may still be running, and nobody reads its output now
+			kill()
+		}
 		waitErr := cmd.Wait()
+		kill()
 		clean()
 		c.fault = fmt.Errorf("claude code stopped: %w: %s", errors.Join(readErr, waitErr, errEnded), stderr)
 		close(c.gone)

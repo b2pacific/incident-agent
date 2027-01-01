@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 var weather = []ToolSpec{{Name: "look", Description: "Look.", Schema: map[string]any{
@@ -187,5 +188,26 @@ func TestOpenRejectsUnknown(t *testing.T) {
 		if _, err := Open(s, Options{}); err == nil {
 			t.Errorf("Open(%q) succeeded", s)
 		}
+	}
+}
+
+func TestClaudeStartsOverWhenAnAnswerBreaksOff(t *testing.T) {
+	old := retryWait
+	retryWait = time.Millisecond
+	t.Cleanup(func() { retryWait = old })
+	good := sse(start, `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+		`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"done"}}`, `{"type":"content_block_stop","index":0}`, stop("end_turn"), `{"type":"message_stop"}`)
+	overloaded := sse(start, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
+	got := claudeServer(t, overloaded, sse(start), good, overloaded, overloaded, overloaded)
+	p, err := Open("claude-opus-5-6", Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.Chat("s", nil).Send(context.Background(), Turn{Text: "go"})
+	if err != nil || r.Text != "done" || len(*got) != 3 || len((*got)[2]["messages"].([]any)) != 1 {
+		t.Errorf("reply = %+v, %v after %d requests", r, err, len(*got))
+	}
+	if _, err := p.Chat("s", nil).Send(context.Background(), Turn{Text: "go"}); err == nil || !strings.Contains(err.Error(), "verloaded") || len(*got) != 6 {
+		t.Errorf("err = %v after %d requests; want it to give up after three tries", err, len(*got))
 	}
 }

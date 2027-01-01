@@ -38,6 +38,10 @@ func (k withKey) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func fakeClaude(mode string) error {
+	if mode == "garbage" { // and it does not end by itself
+		fmt.Println("this is not JSON")
+		time.Sleep(time.Minute)
+	}
 	if mode == "crash" {
 		return fmt.Errorf("not signed in")
 	}
@@ -155,7 +159,7 @@ func TestClaudeCode(t *testing.T) {
 }
 
 func TestClaudeCodeFailures(t *testing.T) {
-	for mode, want := range map[string]string{"limit": ErrLimit.Error(), "crash": "not signed in"} {
+	for mode, want := range map[string]string{"limit": ErrLimit.Error(), "crash": "not signed in", "garbage": "unexpected output"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, c := fake(t, mode)
 			if _, err := c.Send(ctx, Turn{Text: "go"}); err == nil || !strings.Contains(err.Error(), want) {
