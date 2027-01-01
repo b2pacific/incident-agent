@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -147,9 +148,15 @@ func (r *run) investigate(ctx context.Context, investigator, skeptic llm.Provide
 			if second.Outcome != Found {
 				return nil
 			}
-			if verdicts, err = r.challenge(ctx, skeptic, *second); err != nil {
-				return r.unchecked(err)
+			final, err := r.challenge(ctx, skeptic, *second)
+			if err != nil {
+				if err := r.unchecked(err); err != nil {
+					return err
+				}
+				// Nobody overturned the first ruling, so what it refuted stays refuted.
+				final = slices.DeleteFunc(verdicts, func(v Verdict) bool { return v.Ruling != Refuted })
 			}
+			verdicts = final
 		}
 	}
 	gate(&r.res.Diagnosis, verdicts)

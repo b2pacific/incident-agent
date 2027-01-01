@@ -31,7 +31,7 @@ alert or question
 4. **Checks.** Go code confirms that each quote is in the cited result and each entity exists. If not, the diagnosis goes back with the list of problems.
 5. **Skeptic.** A second conversation, which has not seen the investigator's reasoning, tries to break the diagnosis with the same tools. It must cite evidence to refute.
 6. **Answer.** If the skeptic objects, the investigator gets one chance to defend, change or withdraw. The skeptic then rules again.
-7. **Gate.** A refuted cause is never reported as the cause. An unproven one is reported with low confidence.
+7. **Gate.** A refuted cause is never reported as the cause. If the skeptic cannot finish its second ruling, what it refuted in the first stays refuted. An unproven one is reported with low confidence.
 
 "Insufficient evidence" is a normal result. It must say which data would settle the question.
 
@@ -41,7 +41,7 @@ alert or question
 
 **Alerts fire late.** "Before" ends up to five minutes before the first alert, because rate windows and `for:` clauses delay it. Without this, the first minutes of the failure count as healthy.
 
-**Tools say what they do not know.** They state the period that the data covers, and when a backend returned only a sample.
+**Tools say what they do not know.** They state the period that the data covers, when a backend returned only a sample, and which kinds of Kubernetes objects could not be read.
 
 **The skeptic has its own context.** A model that reviews its own transcript tends to agree with it.
 

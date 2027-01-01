@@ -57,8 +57,9 @@ type Alert struct {
 
 // Event is a Kubernetes event.
 type Event struct {
-	Time            time.Time
-	Type            string // Normal or Warning
+	Time            time.Time // when it was last seen
+	First           time.Time // when it was first seen, if the source says so
+	Type            string    // Normal or Warning
 	Reason, Message string
 	Object          Entity
 	Count           int
@@ -109,9 +110,14 @@ type EventQuery struct {
 	WarningsOnly                  bool
 }
 
-// Match reports whether e satisfies the query.
+// Match reports whether e satisfies the query. An event that repeats matches if
+// any part of its time does.
 func (q EventQuery) Match(e Event) bool {
-	return q.Window.Contains(e.Time) &&
+	during := q.Window.Contains(e.Time)
+	if !e.First.IsZero() {
+		during = (q.Window.Start.IsZero() || !e.Time.Before(q.Window.Start)) && (q.Window.End.IsZero() || !e.First.After(q.Window.End))
+	}
+	return during &&
 		(q.Namespace == "" || e.Object.Namespace == q.Namespace) &&
 		(q.Kind == "" || strings.EqualFold(e.Object.Kind, q.Kind)) &&
 		containsFold(e.Object.Name, q.Name) && containsFold(e.Reason, q.Reason) &&
@@ -194,6 +200,11 @@ type (
 	// ObjectSource lists object versions, oldest first.
 	ObjectSource interface {
 		Objects(ctx context.Context, q ObjectQuery) ([]Object, error)
+	}
+	// GapSource is an ObjectSource that may be unable to read some kinds. Gaps
+	// names them as of the last call.
+	GapSource interface {
+		Gaps() []string
 	}
 	// LogSource lists log lines, oldest first. partial means that the backend
 	// held more than it returned, so counts are only a sample.

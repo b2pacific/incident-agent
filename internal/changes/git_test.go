@@ -26,7 +26,7 @@ func TestCommitsAndPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	run("init", "-q")
-	if err := os.WriteFile(filepath.Join(dir, "cart.env"), []byte("DB_POOL_SIZE=2\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "cart prod ü.env"), []byte("DB_POOL_SIZE=2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	run("add", ".")
@@ -38,7 +38,7 @@ func TestCommitsAndPatch(t *testing.T) {
 	}
 	at := time.Date(2026, 1, 15, 10, 5, 0, 0, time.UTC)
 	cs, err := g.Commits(context.Background(), telemetry.Window{Start: at.Add(-time.Hour), End: at.Add(time.Hour)})
-	if err != nil || len(cs) != 1 || cs[0].Subject != "Cut the cart pool" || cs[0].Files[0] != "cart.env" || !cs[0].Time.Equal(at) {
+	if err != nil || len(cs) != 1 || cs[0].Subject != "Cut the cart pool" || len(cs[0].Files) != 1 || cs[0].Files[0] != "cart prod ü.env" || !cs[0].Time.Equal(at) {
 		t.Fatalf("commits = %+v, %v", cs, err)
 	}
 	p, err := g.Patch(context.Background(), "config", cs[0].Hash)

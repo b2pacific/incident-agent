@@ -10,7 +10,7 @@ The agent reads production data and sends parts of it to a model. This page says
 - The prompts mark tool results as data, and the skeptic reads the evidence again in a separate conversation. This makes manipulation harder. It does not rule it out.
 - Reports escape all evidence, and pages load nothing from other hosts.
 
-**Credentials in telemetry.** Tool results pass through a filter that masks common key formats, passwords in URLs, and values under names such as `password` or `token`. Kubernetes Secrets are never requested. The filter works on patterns, so it will miss a secret that looks like ordinary text. Keep secrets out of logs.
+**Credentials in telemetry.** Tool results pass through a filter that masks common key formats, passwords in URLs, and values under names such as `password` or `token`. If such a value changes, the agent learns that it did, but not the values. Kubernetes Secrets are never requested. The filter works on patterns, so it will miss a secret that looks like ordinary text. Keep secrets out of logs.
 
 **The web server.** Everything except `/healthz` needs the token. Bodies are limited to 4 MB, repeats of an alert group are ignored, the queue has a limit, and `-daily-cost` stops an alert storm from running up a bill. The server does not speak TLS, so put it behind something that does.
 
@@ -19,7 +19,7 @@ The agent reads production data and sends parts of it to a model. This page says
 ## What leaves your network
 
 - Tool results go to the model provider you choose. With `ollama:` they stay on your machine.
-- Slack messages contain the alert name, the answer and its summary, but no quotes. The summary is written by the model and can repeat details from logs.
+- Slack messages contain the alert name, the answer and its summary, but no quotes. The summary is written by the model and can repeat details from logs. If an investigation fails, the message says only that; the reason is on the web page.
 - Claude Opus 5.6 needs 30-day data retention at Anthropic. Without that, choose another model with `-model`.
 
 ## Access to give it

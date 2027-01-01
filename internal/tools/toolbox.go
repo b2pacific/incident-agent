@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -54,13 +55,13 @@ func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, 
 	}
 	if src.Objects != nil {
 		b.add("list_objects", "List Kubernetes objects with a one-line status. Without a kind, counts objects by kind and namespace.",
-			b.listObjects, props{"namespace": str("Exact namespace"), "kind": str("Object kind, such as Deployment"), "name": str("Part of the name")})
+			b.withGaps(b.listObjects), props{"namespace": str("Exact namespace"), "kind": str("Object kind, such as Deployment"), "name": str("Part of the name")})
 		b.add("get_object", "Show the manifest of one Kubernetes object as last seen, without server bookkeeping. Secrets are masked.",
 			b.getObject, props{"entity": str("namespace/Kind/name; use cluster as the namespace of cluster-scoped objects")}, "entity")
 		b.add("object_changes", "Show what was created, deleted or edited, with field-level before and after values. The best tool for finding a change that caused an incident.",
-			b.objectChanges, props{"namespace": str("Exact namespace"), "kind": str("Object kind"), "name": str("Part of the name"), "include_status": boolean("Also show changes to status fields"), "start": timeProp, "end": timeProp})
+			b.withGaps(b.objectChanges), props{"namespace": str("Exact namespace"), "kind": str("Object kind"), "name": str("Part of the name"), "include_status": boolean("Also show changes to status fields"), "start": timeProp, "end": timeProp})
 		b.add("related_objects", "Show how one object connects to others: owners, children, services that select it, config it mounts, and the policies, quotas and autoscalers that affect it.",
-			b.relatedObjects, props{"entity": str("namespace/Kind/name")}, "entity")
+			b.withGaps(b.relatedObjects), props{"entity": str("namespace/Kind/name")}, "entity")
 	}
 	if src.Logs != nil {
 		b.add("search_logs", "Search logs. Similar lines are grouped into patterns with counts before and after the incident began. Set raw for individual lines.",
@@ -134,12 +135,13 @@ func (b *Toolbox) Start(ctx context.Context, by, name string, in json.RawMessage
 		}
 		out, err := t.run(ctx, in)
 		if err != nil {
-			return fixed(redact.Text("Error: "+err.Error()), true)
+			return fixed(redact.Text(plain("Error: "+err.Error())), true)
 		}
-		out = clip(redact.Text(out), MaxOutput)
-		if name == "read_evidence" {
+		out = redact.Text(plain(out))
+		if name == "read_evidence" { // was clipped when it was recorded
 			return fixed(out, false)
 		}
+		out = clip(out, MaxOutput)
 		return func() (string, bool) {
 			e := b.ledger.Add(by, name, in, out)
 			return "[evidence " + e.ID + "]\n" + out, false
@@ -230,7 +232,7 @@ func enum(d string, v ...string) map[string]any {
 	return map[string]any{"type": "string", "description": d, "enum": v}
 }
 
-var timeProp = str("Time such as 2025-12-15T17:30:00Z, or 17:30 on the day of the incident (UTC)")
+var timeProp = str("Time such as 2025-12-15T17:30:00Z, or 17:30 for the time closest to the incident (UTC)")
 
 func (b *Toolbox) add(name, desc string, run func(context.Context, json.RawMessage) (string, error), p props, required ...string) {
 	if required == nil {
@@ -289,7 +291,15 @@ func (b *Toolbox) time(s string) (time.Time, error) {
 	for _, l := range []string{"15:04:05", "15:04"} {
 		if t, err := time.Parse(l, strings.TrimSuffix(s, "Z")); err == nil {
 			d := b.onset.UTC()
-			return time.Date(d.Year(), d.Month(), d.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC), nil
+			at := time.Date(d.Year(), d.Month(), d.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.UTC)
+			if !b.src.Window.Contains(at) { // the period may cross midnight
+				for _, other := range []time.Time{at.AddDate(0, 0, -1), at.AddDate(0, 0, 1)} {
+					if other.Sub(b.onset).Abs() < at.Sub(b.onset).Abs() {
+						at = other
+					}
+				}
+			}
+			return at, nil
 		}
 	}
 	return time.Time{}, fmt.Errorf("cannot read time %q; use 2025-12-15T17:30:00Z or 17:30", s)
@@ -300,6 +310,15 @@ func (b *Toolbox) split(s string) (time.Time, error) {
 		return b.healthy, nil
 	}
 	return b.time(s)
+}
+
+// reControl matches terminal colours, also when written as JSON, and characters
+// that do not print. They would hide a credential from the filter, act on the
+// terminal of the reader, and stop a correct quote from matching.
+var reControl = regexp.MustCompile(`(?:\x1b|\\u001[bB])\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b\n]*(?:\x07|\x1b\\)|[\x00-\x08\x0b-\x1f\x7f-\x{9f}]`)
+
+func plain(s string) string {
+	return reControl.ReplaceAllString(strings.ReplaceAll(s, "\r", " "), "")
 }
 
 func clip(s string, n int) string {

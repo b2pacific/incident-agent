@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/anthropics/anthropic-sdk-go/v2"
 )
@@ -59,6 +60,29 @@ type claudeChat struct {
 	params anthropic.BetaMessageNewParams
 }
 
+var errBroken = errors.New("the answer broke off")
+
+// retryWait is shortened by tests.
+var retryWait = 2 * time.Second
+
+// receive reads one answer. An error after the answer began is errBroken.
+func (c *claudeChat) receive(ctx context.Context) (anthropic.BetaMessage, error) {
+	stream := c.client.Beta.Messages.NewStreaming(ctx, c.params)
+	var msg anthropic.BetaMessage
+	began := false
+	for stream.Next() {
+		began = true
+		if err := msg.Accumulate(stream.Current()); err != nil {
+			return msg, errors.Join(fmt.Errorf("read model stream: %w", err), stream.Close())
+		}
+	}
+	err := errors.Join(stream.Err(), stream.Close())
+	if began && (err != nil || msg.StopReason == "") {
+		err = errors.Join(errBroken, err)
+	}
+	return msg, err
+}
+
 func (c *claudeChat) Send(ctx context.Context, t Turn) (Reply, error) {
 	var blocks []anthropic.BetaContentBlockParamUnion
 	for _, r := range t.Results {
@@ -69,14 +93,17 @@ func (c *claudeChat) Send(ctx context.Context, t Turn) (Reply, error) {
 	}
 	c.params.Messages = append(c.params.Messages, anthropic.NewBetaUserMessage(blocks...))
 
-	stream := c.client.Beta.Messages.NewStreaming(ctx, c.params)
-	var msg anthropic.BetaMessage
-	for stream.Next() {
-		if err := msg.Accumulate(stream.Current()); err != nil {
-			return Reply{}, errors.Join(fmt.Errorf("read model stream: %w", err), stream.Close())
+	msg, err := c.receive(ctx)
+	// The SDK retries requests, but not an answer that breaks off. Starting
+	// over costs one turn; giving up would cost the whole investigation.
+	for try := 1; try < 3 && errors.Is(err, errBroken) && ctx.Err() == nil; try++ {
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Duration(try) * retryWait):
+			msg, err = c.receive(ctx)
 		}
 	}
-	if err := errors.Join(stream.Err(), stream.Close()); err != nil {
+	if err != nil {
 		var api *anthropic.Error
 		if errors.As(err, &api) && api.StatusCode == 401 {
 			return Reply{}, fmt.Errorf("claude rejected the credentials; run `ant auth login` or set ANTHROPIC_API_KEY: %w", err)

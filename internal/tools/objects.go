@@ -43,7 +43,31 @@ func text(v any) string {
 
 func list(v any) []any { l, _ := v.([]any); return l }
 
+// withGaps says which kinds could not be read, so that a tool does not seem to
+// have looked at them.
+func (b *Toolbox) withGaps(run func(context.Context, json.RawMessage) (string, error)) func(context.Context, json.RawMessage) (string, error) {
+	return func(ctx context.Context, in json.RawMessage) (string, error) {
+		out, err := run(ctx, in)
+		if g, ok := b.src.Objects.(telemetry.GapSource); ok && err == nil {
+			if gaps := g.Gaps(); len(gaps) > 0 {
+				out = "These could not be read and are missing below: " + oneLine(strings.Join(gaps, "; "), 600) + "\n" + out
+			}
+		}
+		return out, err
+	}
+}
+
 func parse(o telemetry.Object) (manifest, error) {
+	m, err := unmask(o)
+	if err != nil {
+		return nil, err
+	}
+	redact.Manifest(m)
+	return m, nil
+}
+
+// unmask is parse without the masking. Its result must not reach a model.
+func unmask(o telemetry.Object) (manifest, error) {
 	var m manifest
 	if err := json.Unmarshal(o.Body, &m); err != nil {
 		return nil, fmt.Errorf("%s: %w", o.Entity, err)
@@ -51,7 +75,6 @@ func parse(o telemetry.Object) (manifest, error) {
 	if m["kind"] == nil {
 		m["kind"] = o.Entity.Kind
 	}
-	redact.Manifest(m)
 	if meta, ok := m["metadata"].(manifest); ok {
 		for _, k := range []string{"managedFields", "resourceVersion", "uid", "generation", "selfLink"} {
 			delete(meta, k)
@@ -362,11 +385,15 @@ func groupInstalls(in []change) []change {
 
 func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change, error) {
 	var out []change
-	var prev map[string]string
+	var prev, prevRaw map[string]string
 	deleting := false
 	for i, o := range vs {
 		if i > 0 && string(vs[i-1].Body) == string(o.Body) {
 			continue
+		}
+		raw, err := unmask(o)
+		if err != nil {
+			return nil, err
 		}
 		m, err := parse(o)
 		if err != nil {
@@ -389,13 +416,19 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 		}
 		if !withStatus {
 			delete(m, "status")
+			delete(raw, "status")
 		}
-		cur := map[string]string{}
+		cur, curRaw := map[string]string{}, map[string]string{}
 		flatten("", m, cur)
+		flatten("", raw, curRaw)
 		if prev != nil {
 			var d []string
 			for _, k := range union(prev, cur) {
-				if prev[k] == cur[k] || strings.HasSuffix(k, "deployment.kubernetes.io/revision") || strings.HasPrefix(k, "metadata.deletion") {
+				if prevRaw[k] == curRaw[k] || cur[k] == redact.Omitted || strings.HasSuffix(k, "deployment.kubernetes.io/revision") || strings.HasPrefix(k, "metadata.deletion") {
+					continue
+				}
+				if prev[k] == cur[k] { // a new password can be the cause
+					d = append(d, k+" (the value changed, but is masked)") // without a colon, which would mask this note too
 					continue
 				}
 				a, z := around(prev[k], cur[k])
@@ -408,7 +441,7 @@ func diffVersions(name string, vs []telemetry.Object, withStatus bool) ([]change
 				out = append(out, change{at: o.Seen, after: vs[i-1].Seen, text: "EDITED " + name + "\n    " + strings.Join(d, "\n    ")})
 			}
 		}
-		prev = cur
+		prev, prevRaw = cur, curRaw
 	}
 	return out, nil
 }
@@ -653,7 +686,10 @@ func references(v any, out map[string]bool) {
 			case "secretKeyRef", "secretRef":
 				out["Secret/"+name] = true
 			case "secret":
-				out["Secret/"+text(dig(c, "secretName"))] = true
+				if name == "" { // projected volumes write name, others secretName
+					name = text(dig(c, "secretName"))
+				}
+				out["Secret/"+name] = true
 			case "persistentVolumeClaim":
 				out["PersistentVolumeClaim/"+text(dig(c, "claimName"))] = true
 			case "serviceAccountName":

@@ -60,3 +60,14 @@ func TestLoadRejects(t *testing.T) {
 		t.Error("a configuration without sources was accepted")
 	}
 }
+
+func TestEmptySections(t *testing.T) {
+	for _, in := range []string{"prometheus:", "loki: {service_label: app}", "jaeger: {}"} {
+		if _, err := Load(write(t, in)); err == nil || !strings.Contains(err.Error(), "needs a url") {
+			t.Errorf("Load(%q) = %v", in, err)
+		}
+	}
+	if c, err := Load(write(t, "kubernetes:")); err != nil || c.Kubernetes == nil {
+		t.Errorf("kubernetes without values = %+v, %v; want the cluster it runs in", c, err)
+	}
+}

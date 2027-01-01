@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -36,6 +37,7 @@ func serve(ctx context.Context, args []string, _, stderr io.Writer) error {
 	fs.DurationVar(&cfg.Settle, "settle", time.Minute, "wait before starting, so that evidence can arrive")
 	fs.DurationVar(&cfg.Cooldown, "cooldown", 30*time.Minute, "ignore repeats of an alert group for this long")
 	fs.DurationVar(&cfg.Timeout, "timeout", 20*time.Minute, "limit for one investigation")
+	fs.DurationVar(&cfg.Keep, "keep", 0, "delete finished investigations after this long, such as 2160h; 0 keeps them")
 	fs.Float64Var(&cfg.DailyCost, "daily-cost", 50, "start nothing new once 24 hours have cost this many US dollars; 0 for no limit")
 	fs.Usage = func() {
 		_, _ = io.WriteString(stderr, "INCIDENT_AGENT_TOKEN must hold a token of at least 16 characters. SLACK_WEBHOOK_URL is optional.\n\n")
@@ -93,13 +95,40 @@ func serveMCP(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	src, err := where.open()
+	open, err := where.opener()
 	if err != nil {
 		return err
 	}
-	box, err := tools.New(ctx, src, &tools.Ledger{})
+	boxes := &freshBox{open: open, ledger: &tools.Ledger{}, maxAge: time.Minute}
+	box, err := boxes.get(ctx)
 	if err != nil {
 		return err
 	}
-	return mcpserver.New(box, version).Run(ctx, &mcp.StdioTransport{})
+	return mcpserver.New(box, boxes.get, version).Run(ctx, &mcp.StdioTransport{})
+}
+
+// freshBox renews a toolbox, so that "the last hour" stays true. The ledger
+// stays the same, and with it the evidence IDs.
+type freshBox struct {
+	open   func() telemetry.Sources
+	ledger *tools.Ledger
+	maxAge time.Duration
+
+	mu  sync.Mutex
+	at  time.Time
+	box *tools.Toolbox
+}
+
+func (f *freshBox) get(ctx context.Context) (*tools.Toolbox, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.box != nil && time.Since(f.at) < f.maxAge {
+		return f.box, nil
+	}
+	box, err := tools.New(ctx, f.open(), f.ledger)
+	if err != nil {
+		return nil, err
+	}
+	f.box, f.at = box, time.Now()
+	return box, nil
 }
