@@ -68,11 +68,15 @@ func (b *Toolbox) listAlerts(ctx context.Context, raw json.RawMessage) (string, 
 			fmt.Fprintf(&quiet, " %s", g.a.Name)
 			continue
 		}
+		began := clock(g.first)
+		if g.first.Sub(w.Start).Abs() < time.Second { // as far back as the source looked
+			began = "at or before " + began
+		}
 		d := g.a.Annotations["description"]
 		if d == "" {
 			d = g.a.Annotations["summary"]
 		}
-		fmt.Fprintf(&main, "%s [%s] began %s, last seen %s, episodes %d: %s\n", strings.TrimSpace(k), strings.TrimPrefix(g.a.Labels["severity"]+", "+g.a.State, ", "), clock(g.first), clock(g.last), g.n, oneLine(d, 240))
+		fmt.Fprintf(&main, "%s [%s] began %s, last seen %s, episodes %d: %s\n", strings.TrimSpace(k), strings.TrimPrefix(g.a.Labels["severity"]+", "+g.a.State, ", "), began, clock(g.last), g.n, oneLine(d, 240))
 	}
 	out := fmt.Sprintf("Data covers %s to %s. %s\n", clock(b.src.Window.Start), clock(b.src.Window.End), b.Timing()) + main.String()
 	if main.Len() == 0 {
@@ -118,6 +122,9 @@ func (b *Toolbox) searchEvents(ctx context.Context, raw json.RawMessage) (string
 			g = &group{e: e, first: e.Time}
 			groups[k] = g
 			order = append(order, g)
+		}
+		if !e.First.IsZero() && e.First.Before(g.first) {
+			g.first = e.First
 		}
 		g.last = e.Time
 		if e.Count > g.n { // Kubernetes reports a running total
@@ -394,13 +401,15 @@ func (b *Toolbox) serviceMap(ctx context.Context, raw json.RawMessage) (string, 
 	}
 	errRate := func(s stats) float64 { return float64(s.errs) / math.Max(float64(s.n), 1) }
 	sort.SliceStable(kept, func(i, j int) bool { return errRate(kept[i].after) > errRate(kept[j].after) })
-	if len(kept) > 80 {
-		kept = kept[:80]
-	}
+	more := max(0, len(kept)-80)
+	kept = kept[:len(kept)-more]
 	var s strings.Builder
 	fmt.Fprintf(&s, "%sBefore and after refer to %s. Highest error rate first.\n", cover, clock(split))
 	for _, e := range kept {
 		fmt.Fprintf(&s, "%s -> %s | before %s | after %s\n", e.from, e.to, &e.before, &e.after)
+	}
+	if more > 0 {
+		fmt.Fprintf(&s, "%d more edges not shown.\n", more)
 	}
 	return s.String(), nil
 }

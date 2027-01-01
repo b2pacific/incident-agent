@@ -31,6 +31,7 @@ type Kubernetes struct {
 	mu    sync.Mutex
 	at    time.Time
 	cache []telemetry.Object
+	gaps  []string // kinds that could not be read
 }
 
 // cacheFor limits how often an investigation lists the cluster again.
@@ -93,8 +94,18 @@ func (k *Kubernetes) list(ctx context.Context) ([]telemetry.Object, error) {
 	if err != nil && len(groups) == 0 { // one broken extension API must not hide the rest
 		return nil, fmt.Errorf("kubernetes: %w", err)
 	}
+	var gaps []string
+	var failed *discovery.ErrGroupDiscoveryFailed
+	if errors.As(err, &failed) {
+		for gv, err := range failed.Groups {
+			if gv.Group != "metrics.k8s.io" {
+				gaps = append(gaps, gv.String()+": "+err.Error())
+			}
+		}
+	}
 	now := time.Now().UTC()
 	var out []telemetry.Object
+	var bad error
 	for _, g := range groups {
 		gv, err := schema.ParseGroupVersion(g.GroupVersion)
 		if err != nil {
@@ -108,8 +119,13 @@ func (k *Kubernetes) list(ctx context.Context) ([]telemetry.Object, error) {
 				continue
 			}
 			items, err := k.listResource(ctx, gv.WithResource(r.Name), r.Namespaced)
-			if err != nil {
-				return nil, fmt.Errorf("kubernetes: list %s: %w", r.Name, err)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if err != nil { // a broken conversion webhook must not hide the rest either
+				bad = errors.Join(bad, fmt.Errorf("kubernetes: list %s: %w", r.Name, err))
+				gaps = append(gaps, r.Name+": "+err.Error())
+				continue
 			}
 			for _, it := range items {
 				if it.GetKind() == "" {
@@ -123,8 +139,19 @@ func (k *Kubernetes) list(ctx context.Context) ([]telemetry.Object, error) {
 			}
 		}
 	}
-	k.cache, k.at = out, time.Now()
+	if len(out) == 0 && bad != nil {
+		return nil, bad
+	}
+	sort.Strings(gaps)
+	k.cache, k.gaps, k.at = out, gaps, time.Now()
 	return out, nil
+}
+
+// Gaps implements telemetry.GapSource.
+func (k *Kubernetes) Gaps() []string {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return k.gaps
 }
 
 func has(l []string, s string) bool {
@@ -171,11 +198,15 @@ func (k *Kubernetes) Events(ctx context.Context, q telemetry.EventQuery) ([]tele
 	var bad error
 	for _, it := range items {
 		var e struct {
-			Type, Reason, Message    string
-			Count                    int
-			LastTimestamp, EventTime *time.Time
-			Series                   *struct{ Count int }
-			InvolvedObject           struct{ Kind, Namespace, Name string }
+			Type, Reason, Message     string
+			Count                     int
+			FirstTimestamp, EventTime *time.Time
+			LastTimestamp             *time.Time
+			Series                    *struct {
+				Count            int
+				LastObservedTime *time.Time
+			}
+			InvolvedObject struct{ Kind, Namespace, Name string }
 		}
 		body, err := json.Marshal(it.Object)
 		if err == nil {
@@ -185,17 +216,29 @@ func (k *Kubernetes) Events(ctx context.Context, q telemetry.EventQuery) ([]tele
 			bad = errors.Join(bad, err)
 			continue
 		}
-		at := it.GetCreationTimestamp().Time
-		for _, t := range []*time.Time{e.EventTime, e.LastTimestamp} {
-			if t != nil && !t.IsZero() {
-				at = *t
-			}
-		}
 		n := max(1, e.Count)
+		times := []*time.Time{e.FirstTimestamp, e.EventTime, e.LastTimestamp}
 		if e.Series != nil {
 			n = max(n, e.Series.Count)
+			times = append(times, e.Series.LastObservedTime)
 		}
-		ev := telemetry.Event{Time: at.UTC(), Type: e.Type, Reason: e.Reason, Message: e.Message, Count: n,
+		var first, last time.Time
+		for _, t := range times {
+			if t == nil || t.IsZero() {
+				continue
+			}
+			if first.IsZero() || t.Before(first) {
+				first = *t
+			}
+			if t.After(last) {
+				last = *t
+			}
+		}
+		if last.IsZero() {
+			first = it.GetCreationTimestamp().Time
+			last = first
+		}
+		ev := telemetry.Event{Time: last.UTC(), First: first.UTC(), Type: e.Type, Reason: e.Reason, Message: e.Message, Count: n,
 			Object: telemetry.Entity{Namespace: e.InvolvedObject.Namespace, Kind: e.InvolvedObject.Kind, Name: e.InvolvedObject.Name}}
 		if q.Match(ev) {
 			out = append(out, ev)

@@ -41,7 +41,7 @@ alert or question
 
 **Alerts fire late.** "Before" ends up to five minutes before the first alert, because rate windows and `for:` clauses delay it. Without this, the first minutes of the failure count as healthy.
 
-**Tools say what they do not know.** They state the period that the data covers, and when a backend returned only a sample.
+**Tools say what they do not know.** They state the period that the data covers, when a backend returned only a sample, and which kinds of Kubernetes objects could not be read.
 
 **The skeptic has its own context.** A model that reviews its own transcript tends to agree with it.
 

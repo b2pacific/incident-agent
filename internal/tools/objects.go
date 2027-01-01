@@ -43,6 +43,20 @@ func text(v any) string {
 
 func list(v any) []any { l, _ := v.([]any); return l }
 
+// withGaps says which kinds could not be read, so that a tool does not seem to
+// have looked at them.
+func (b *Toolbox) withGaps(run func(context.Context, json.RawMessage) (string, error)) func(context.Context, json.RawMessage) (string, error) {
+	return func(ctx context.Context, in json.RawMessage) (string, error) {
+		out, err := run(ctx, in)
+		if g, ok := b.src.Objects.(telemetry.GapSource); ok && err == nil {
+			if gaps := g.Gaps(); len(gaps) > 0 {
+				out = "These could not be read and are missing below: " + oneLine(strings.Join(gaps, "; "), 600) + "\n" + out
+			}
+		}
+		return out, err
+	}
+}
+
 func parse(o telemetry.Object) (manifest, error) {
 	m, err := unmask(o)
 	if err != nil {
@@ -672,7 +686,10 @@ func references(v any, out map[string]bool) {
 			case "secretKeyRef", "secretRef":
 				out["Secret/"+name] = true
 			case "secret":
-				out["Secret/"+text(dig(c, "secretName"))] = true
+				if name == "" { // projected volumes write name, others secretName
+					name = text(dig(c, "secretName"))
+				}
+				out["Secret/"+name] = true
 			case "persistentVolumeClaim":
 				out["PersistentVolumeClaim/"+text(dig(c, "claimName"))] = true
 			case "serviceAccountName":

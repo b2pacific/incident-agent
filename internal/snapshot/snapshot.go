@@ -151,16 +151,18 @@ func (s *Snapshot) Objects(_ context.Context, q telemetry.ObjectQuery) ([]teleme
 // Logs implements telemetry.LogSource.
 func (s *Snapshot) Logs(_ context.Context, q telemetry.LogQuery) ([]telemetry.LogLine, bool, error) {
 	all, err := s.logs()
-	return limit(filter(all, q.Match), q.Limit), false, err
+	out, partial := limit(filter(all, q.Match), q.Limit)
+	return out, partial, err
 }
 
 // Spans implements telemetry.TraceSource.
 func (s *Snapshot) Spans(_ context.Context, q telemetry.SpanQuery) ([]telemetry.Span, bool, error) {
 	all, err := s.spans()
-	return limit(filter(all, func(sp telemetry.Span) bool {
+	out, partial := limit(filter(all, func(sp telemetry.Span) bool {
 		return q.Window.Contains(sp.Time) && (q.Service == "" || strings.EqualFold(sp.Service, q.Service)) &&
 			(q.TraceID == "" || sp.TraceID == q.TraceID)
-	}), q.Limit), false, err
+	}), q.Limit)
+	return out, partial, err
 }
 
 // Metrics implements telemetry.MetricSource. Only files whose name contains the
@@ -629,9 +631,10 @@ func filter[T any](in []T, keep func(T) bool) []T {
 	return out
 }
 
-func limit[T any](in []T, n int) []T {
+// limit also reports whether it left something out.
+func limit[T any](in []T, n int) ([]T, bool) {
 	if n > 0 && len(in) > n {
-		return in[:n]
+		return in[:n], true
 	}
-	return in
+	return in, false
 }

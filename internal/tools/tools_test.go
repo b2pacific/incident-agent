@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/b2pacific/incident-agent/internal/fixture"
 	"github.com/b2pacific/incident-agent/internal/snapshot"
@@ -130,5 +131,116 @@ func TestTemplateGroupsVariants(t *testing.T) {
 	}
 	if Template("connection refused") == Template("connection reset") {
 		t.Error("different messages share a template")
+	}
+}
+
+// fake is a source with fixed answers.
+type fake struct {
+	objs   []telemetry.Object
+	gaps   []string
+	lines  []telemetry.LogLine
+	alerts []telemetry.Alert
+	events []telemetry.Event
+}
+
+func (f fake) Objects(context.Context, telemetry.ObjectQuery) ([]telemetry.Object, error) {
+	return f.objs, nil
+}
+func (f fake) Gaps() []string { return f.gaps }
+func (f fake) Logs(context.Context, telemetry.LogQuery) ([]telemetry.LogLine, bool, error) {
+	return f.lines, false, nil
+}
+func (f fake) Alerts(context.Context, telemetry.Window) ([]telemetry.Alert, error) {
+	return f.alerts, nil
+}
+func (f fake) Events(context.Context, telemetry.EventQuery) ([]telemetry.Event, error) {
+	return f.events, nil
+}
+
+var midnight = time.Date(2026, 1, 15, 0, 0, 0, 0, time.UTC)
+
+func fakeBox(t *testing.T, f fake) *Toolbox {
+	t.Helper()
+	b, err := New(context.Background(), telemetry.Sources{Window: telemetry.Window{Start: midnight.Add(-time.Hour), End: midnight.Add(time.Hour)},
+		Objects: f, Logs: f, Alerts: f, Events: f}, &Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+func use(t *testing.T, b *Toolbox, tool, in string) string {
+	t.Helper()
+	got, isErr := b.Call(context.Background(), "test", tool, json.RawMessage(in))
+	if isErr {
+		t.Fatalf("%s: %s", tool, got)
+	}
+	return got
+}
+
+func TestChangedCredentialsAreReportedButNotShown(t *testing.T) {
+	var f fake
+	for i, v := range []string{"oldhunter", "newhunter"} {
+		at := midnight.Add(time.Duration(i) * time.Minute)
+		f.objs = append(f.objs,
+			telemetry.Object{Entity: telemetry.Entity{Namespace: "s", Kind: "ConfigMap", Name: "c"}, Seen: at, Body: json.RawMessage(`{"data":{"DB_PASSWORD":"` + v + `","same":"x"}}`)},
+			telemetry.Object{Entity: telemetry.Entity{Namespace: "s", Kind: "Deployment", Name: "d"}, Seen: at, Body: json.RawMessage(`{"spec":{"env":[{"name":"DB_TOKEN","value":"` + v + `"}]}}`)})
+	}
+	got := use(t, fakeBox(t, f), "object_changes", `{}`)
+	if strings.Contains(got, "hunter") || strings.Count(got, "(the value changed, but is masked)") != 2 {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestUnreadableKindsAreNamed(t *testing.T) {
+	b := fakeBox(t, fake{gaps: []string{"widgets: webhook failed"}})
+	for _, tool := range []string{"list_objects", "object_changes"} {
+		if got := use(t, b, tool, `{}`); !strings.Contains(got, "could not be read and are missing below: widgets") {
+			t.Errorf("%s: %s", tool, got)
+		}
+	}
+}
+
+func TestTimesAcrossMidnight(t *testing.T) {
+	b := fakeBox(t, fake{})
+	b.onset = midnight.Add(5 * time.Minute)
+	for in, want := range map[string]time.Time{"23:50": midnight.Add(-10 * time.Minute), "00:20": midnight.Add(20 * time.Minute), "22:30": midnight.Add(-90 * time.Minute)} {
+		if got, err := b.time(in); err != nil || !got.Equal(want) {
+			t.Errorf("%s = %v, %v; want %v", in, got, err, want)
+		}
+	}
+}
+
+func TestTerminalCodesAreRemoved(t *testing.T) {
+	line := telemetry.LogLine{Time: midnight, Service: "cart", Body: "\x1b[31mpool\x1b[0m is exhausted, pass\x1b[1mword=hunter22 \x1b]0;title\x07{\"m\":\"\\u001b[32mdone\"} end"}
+	b := fakeBox(t, fake{lines: []telemetry.LogLine{line}})
+	got := use(t, b, "search_logs", `{"raw":true}`)
+	if strings.ContainsAny(got, "\x1b\x07") || strings.Contains(got, "hunter22") || !strings.Contains(got, `{"m":"done"} end`) {
+		t.Errorf("got %q", got)
+	}
+	if err := b.ledger.CheckQuote("E1", "pool is exhausted"); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestReadEvidenceShowsAllOfIt(t *testing.T) {
+	b := fakeBox(t, fake{})
+	e := b.ledger.Add("x", "t", json.RawMessage("{}"), clip(strings.Repeat("some line of text\n", 2000), MaxOutput))
+	if got := use(t, b, "read_evidence", `{"id":"E1"}`); !strings.HasSuffix(got, e.Output) {
+		t.Errorf("the end is missing: %s", got[len(got)-80:])
+	}
+}
+
+func TestBeginningsAreHonest(t *testing.T) {
+	b := fakeBox(t, fake{
+		alerts: []telemetry.Alert{{Name: "Old", ActiveAt: midnight.Add(-time.Hour), LastSeen: midnight}, {Name: "New", ActiveAt: midnight, LastSeen: midnight}},
+		events: []telemetry.Event{{First: midnight.Add(-30 * time.Minute), Time: midnight, Reason: "BackOff", Count: 50}},
+	})
+	got := use(t, b, "list_alerts", `{}`)
+	if !strings.Contains(got, "Old [] began at or before 2026-01-14T23:00:00Z") || !strings.Contains(got, "New [] began 2026-01-15T00:00:00Z") {
+		t.Errorf("got %s", got)
+	}
+	if got := use(t, b, "search_events", `{}`); !strings.Contains(got, "x50 first 2026-01-14T23:30:00Z last 2026-01-15T00:00:00Z") {
+		t.Errorf("got %s", got)
 	}
 }
