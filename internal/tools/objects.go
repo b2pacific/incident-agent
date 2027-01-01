@@ -102,6 +102,7 @@ func (b *Toolbox) listObjects(ctx context.Context, raw json.RawMessage) (string,
 		return "", err
 	}
 	objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: in.Namespace, Kind: in.Kind, Name: in.Name})
+	err = b.saw("objects", err)
 	if err != nil {
 		return "", err
 	}
@@ -195,6 +196,7 @@ func (b *Toolbox) exact(ctx context.Context, entity string) ([]telemetry.Object,
 		return nil, e, err
 	}
 	objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: e.Namespace, Kind: e.Kind, Name: e.Name, Exact: true})
+	err = b.saw("objects", err)
 	if err != nil {
 		return nil, e, err
 	}
@@ -292,6 +294,7 @@ func (b *Toolbox) objectChanges(ctx context.Context, raw json.RawMessage) (strin
 		return "", err
 	}
 	objs, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: in.Namespace, Kind: in.Kind, Name: in.Name})
+	err = b.saw("objects", err)
 	if err != nil {
 		return "", err
 	}
@@ -575,6 +578,7 @@ func (b *Toolbox) relatedObjects(ctx context.Context, raw json.RawMessage) (stri
 		return "", err
 	}
 	all, err := b.src.Objects.Objects(ctx, telemetry.ObjectQuery{Namespace: e.Namespace})
+	err = b.saw("objects", err)
 	if err != nil {
 		return "", err
 	}

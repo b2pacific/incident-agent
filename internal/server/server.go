@@ -40,7 +40,7 @@ type Config struct {
 	SlackURL    string        // incoming webhook; empty turns it off
 	ExternalURL string        // address of this server, for links in messages
 	Log         *slog.Logger
-	Investigate func(ctx context.Context, name string, w telemetry.Window) (*agent.Result, error)
+	Investigate func(ctx context.Context, name string, w telemetry.Window, began time.Time) (*agent.Result, error) // began is the first alert
 }
 
 // States of a run.
@@ -301,7 +301,7 @@ func (s *Server) run(ctx context.Context, id string) {
 	s.cfg.Log.Info("investigation started", "id", id, "title", r.Title)
 	c, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
-	res, err := s.cfg.Investigate(c, r.Title, telemetry.Window{Start: r.First.Add(-s.cfg.Lookback), End: time.Now().UTC()})
+	res, err := s.cfg.Investigate(c, r.Title, telemetry.Window{Start: r.First.Add(-s.cfg.Lookback), End: time.Now().UTC()}, r.First)
 	if err == nil {
 		err = saveResult(s.cfg.Dir, id, res)
 	}

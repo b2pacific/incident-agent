@@ -3,6 +3,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -242,5 +243,58 @@ func TestBeginningsAreHonest(t *testing.T) {
 	}
 	if got := use(t, b, "search_events", `{}`); !strings.Contains(got, "x50 first 2026-01-14T23:30:00Z last 2026-01-15T00:00:00Z") {
 		t.Errorf("got %s", got)
+	}
+}
+
+// broken fails until it is repaired.
+type broken struct {
+	fake
+	err error
+}
+
+func (b *broken) Alerts(context.Context, telemetry.Window) ([]telemetry.Alert, error) {
+	return nil, b.err
+}
+func (b *broken) Objects(context.Context, telemetry.ObjectQuery) ([]telemetry.Object, error) {
+	return nil, b.err
+}
+
+func TestOneBrokenSourceDoesNotStopTheOthers(t *testing.T) {
+	ctx := context.Background()
+	src := &broken{err: errors.New("connection refused, password=hunter22"), fake: fake{lines: []telemetry.LogLine{{Time: midnight, Service: "cart", Body: "pool exhausted"}}}}
+	s := telemetry.Sources{Window: telemetry.Window{Start: midnight.Add(-time.Hour), End: midnight.Add(time.Hour)}, Alerts: src, Objects: src, Logs: src}
+	b, err := New(ctx, s, &Ledger{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := b.Timing(); !strings.Contains(got, "alerts could not be read") || strings.Contains(got, "refused") {
+		t.Errorf("timing = %s", got)
+	}
+	use(t, b, "search_logs", `{}`)
+	if got, isErr := b.Call(ctx, "test", "list_objects", nil); !isErr || !strings.Contains(got, "Go on with the other tools") {
+		t.Errorf("list_objects = %s", got)
+	}
+	if got := strings.Join(b.Down(), " "); !strings.Contains(got, "alerts (") || !strings.Contains(got, "objects (") || strings.Contains(got, "hunter22") {
+		t.Errorf("down = %s", got)
+	}
+	for name, want := range map[string]bool{"cart": true, "nope": false} { // the log mentions cart
+		if ok, err := b.HasEntity(ctx, telemetry.Entity{Namespace: "s", Kind: "Deployment", Name: name}); err != nil || ok != want {
+			t.Errorf("HasEntity(%s) = %v, %v", name, ok, err)
+		}
+	}
+	src.err = nil
+	use(t, b, "list_objects", `{}`)
+	use(t, b, "list_alerts", `{}`)
+	if d := b.Down(); len(d) != 0 {
+		t.Errorf("after the repair, down = %v", d)
+	}
+	src.err = errors.New("refused")
+	s.Began = midnight.Add(20 * time.Minute)
+	if b, err = New(ctx, s, &Ledger{}); err != nil || !b.Onset().Equal(s.Began) || !strings.Contains(b.Timing(), "reported to have begun at 2026-01-15T00:20:00Z") {
+		t.Errorf("onset = %v, %v", b.Onset(), err)
+	}
+	s.Objects, s.Logs = nil, nil
+	if _, err := New(ctx, s, &Ledger{}); err == nil {
+		t.Error("nothing else can be read, but there was no error")
 	}
 }

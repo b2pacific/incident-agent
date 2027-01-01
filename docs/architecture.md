@@ -43,6 +43,8 @@ alert or question
 
 **Tools say what they do not know.** They state the period that the data covers, when a backend returned only a sample, and which kinds of Kubernetes objects could not be read.
 
+**One broken source does not stop the work.** Monitoring often fails in the same incident. If a source cannot be read, the model is told to go on with the others, and the report names what was down. If the alerts cannot be read, `serve` uses the start time that Alertmanager sent. Only when Prometheus is the sole source does an investigation end there.
+
 **The skeptic has its own context.** A model that reviews its own transcript tends to agree with it.
 
 **A quote proves that text exists, not that it supports the claim.** Code can decide the first. The second is a judgement, which is the skeptic's job. Both can still be wrong.

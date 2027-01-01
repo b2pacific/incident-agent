@@ -31,3 +31,8 @@ try trace_errors '{}' 'connection pool exhausted'
 try service_map '{}' 'frontend'
 try query_metrics '{"target":"cart","metric":"http_requests"}' 'code="503"'
 try run_promql '{"expr":"max(db_connections_in_use)"}' '=2'
+
+# An outage of one source must not stop the others.
+$compose stop prometheus
+try search_logs '{"service":"cart","min_severity":"error"}' 'connection pool exhausted'
+try trace_errors '{}' 'connection pool exhausted'

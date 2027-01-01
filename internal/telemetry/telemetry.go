@@ -245,8 +245,11 @@ type Commit struct {
 // Sources is everything one investigation may read. A nil field means the
 // signal is not available, and its tools are not offered to the model.
 type Sources struct {
-	Name     string
-	Window   Window // the whole period with data
+	Name   string
+	Window Window // the whole period with data
+	// Began is when the first alert started, if whoever asks knows it. It is
+	// used when the alerts themselves do not tell.
+	Began    time.Time
 	Alerts   AlertSource
 	Events   EventSource
 	Objects  ObjectSource

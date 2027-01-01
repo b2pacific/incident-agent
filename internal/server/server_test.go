@@ -23,7 +23,7 @@ const firing = `{"status":"firing","groupKey":"g1","commonLabels":{"service":"ca
 	{"status":"firing","labels":{"alertname":"CartErrors"},"startsAt":"2026-01-15T10:07:00Z"},
 	{"status":"resolved","labels":{"alertname":"Old"},"startsAt":"2026-01-15T08:00:00Z"}]}`
 
-func answer(context.Context, string, telemetry.Window) (*agent.Result, error) {
+func answer(context.Context, string, telemetry.Window, time.Time) (*agent.Result, error) {
 	return &agent.Result{Incident: "x", CostUSD: 2, CostKnown: true, Diagnosis: agent.Diagnosis{Outcome: agent.Found, Summary: "Pool <cut>.",
 		Causes: []agent.Cause{{Entity: "shop/ConfigMap/cart-config", Confidence: "high"}}}}, nil
 }
@@ -96,9 +96,12 @@ func TestAlertToReport(t *testing.T) {
 	defer slack.Close()
 	var title string
 	var win telemetry.Window
-	s := start(t, Config{SlackURL: slack.URL, ExternalURL: "https://ia.example/", Investigate: func(ctx context.Context, n string, w telemetry.Window) (*agent.Result, error) {
+	s := start(t, Config{SlackURL: slack.URL, ExternalURL: "https://ia.example/", Investigate: func(ctx context.Context, n string, w telemetry.Window, began time.Time) (*agent.Result, error) {
 		title, win = n, w
-		return answer(ctx, n, w)
+		if want := time.Date(2026, 1, 15, 10, 7, 0, 0, time.UTC); !began.Equal(want) {
+			t.Errorf("began = %v, want %v", began, want)
+		}
+		return answer(ctx, n, w, began)
 	}}, true)
 	code, id := post(t, s, firing)
 	if code != http.StatusAccepted {
@@ -167,11 +170,11 @@ func TestIgnoresResolvedAndBadInput(t *testing.T) {
 
 func TestFailureCanBeRetriedAndCostIsLimited(t *testing.T) {
 	calls := 0
-	s := start(t, Config{DailyCost: 2, Investigate: func(ctx context.Context, n string, w telemetry.Window) (*agent.Result, error) {
+	s := start(t, Config{DailyCost: 2, Investigate: func(ctx context.Context, n string, w telemetry.Window, began time.Time) (*agent.Result, error) {
 		if calls++; calls == 1 {
 			return nil, errors.New("backend down")
 		}
-		return answer(ctx, n, w)
+		return answer(ctx, n, w, began)
 	}}, true)
 	_, id := post(t, s, firing)
 	if r := wait(t, s, id, failed); r.Error != "backend down" {
@@ -215,7 +218,7 @@ func TestFailureIsAnnouncedWithoutDetails(t *testing.T) {
 		msgs <- string(b)
 	}))
 	defer slack.Close()
-	s := start(t, Config{SlackURL: slack.URL, Investigate: func(context.Context, string, telemetry.Window) (*agent.Result, error) {
+	s := start(t, Config{SlackURL: slack.URL, Investigate: func(context.Context, string, telemetry.Window, time.Time) (*agent.Result, error) {
 		return nil, errors.New("dial tcp 10.1.2.3: refused")
 	}}, true)
 	post(t, s, firing)
