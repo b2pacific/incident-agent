@@ -49,6 +49,7 @@ To break a small shop with real metrics, logs, traces and profiles, see [the liv
 - **Quotes are checked by code.** An invented quote or an entity that does not exist sends the diagnosis back.
 - **A skeptic gets the last word.** It works in its own context with the same tools. A cause that it refutes with evidence is never reported.
 - **"Not proven" is an answer.** It comes with the data that would settle the question.
+- **It learns only from what people confirm.** Mark an answer right or wrong, and the next investigation of that alert knows. An earlier cause is a lead to test and is never accepted as proof.
 - **Everything is recorded.** Each report contains every tool result, step, token and cost.
 
 A checked quote proves that the text exists, not that the conclusion is right. Treat the answer as a well-researched lead.

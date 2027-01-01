@@ -21,13 +21,30 @@ var page = template.Must(template.New("").Funcs(template.FuncMap{
 }).ParseFS(files, "*.gohtml"))
 
 // HTML writes a self-contained page.
-func HTML(w io.Writer, r *agent.Result) error { return page.ExecuteTemplate(w, "report.gohtml", r) }
+func HTML(w io.Writer, r *agent.Result) error { return Page(w, r, Review{}) }
+
+// Review is what people add to a report on the server. Without an ID there is
+// no form.
+type Review struct {
+	ID, Verdict, Note string
+	Before            string // earlier incidents with the same alert
+	MaxNote           int
+}
+
+// Page is HTML with a form to say if the answer was right.
+func Page(w io.Writer, r *agent.Result, v Review) error {
+	return page.ExecuteTemplate(w, "report.gohtml", struct {
+		*agent.Result
+		Review Review
+	}{r, v})
+}
 
 // Row is one line of the index page.
 type Row struct {
 	ID, Title, State, Answer string
 	Started                  time.Time
 	Error                    string
+	Verdict                  string // from a person
 }
 
 // Index writes the list of investigations.

@@ -12,12 +12,13 @@ The agent reads production data and sends parts of it to a model. This page says
 
 **Credentials in telemetry.** Tool results pass through a filter that masks common key formats, passwords in URLs, and values under names such as `password` or `token`. If such a value changes, the agent learns that it did, but not the values. Kubernetes Secrets are never requested. The filter works on patterns, so it will miss a secret that looks like ordinary text. Keep secrets out of logs.
 
-**The web server.** Everything except `/healthz` needs the token. Bodies are limited to 4 MB, repeats of an alert group are ignored, the queue has a limit, and `-daily-cost` stops an alert storm from running up a bill. The server does not speak TLS, so put it behind something that does.
+**The web server.** Everything except `/healthz` needs the token. Bodies are limited to 4 MB, repeats of an alert group are ignored, the queue has a limit, and `-daily-cost` stops an alert storm from running up a bill. Forms sent from other websites are refused. The server does not speak TLS, so put it behind something that does.
 
 **Watched repositories.** Git runs with fixed arguments, without external diff programs or text converters, and commit hashes are checked.
 
 ## What leaves your network
 
+- Notes that people add to a report go to the model when the same alert or a matching search comes up, and the last confirmed one goes to Slack. Credentials are masked first, as in tool results.
 - Tool results go to the model provider you choose. With `ollama:` they stay on your machine.
 - Slack messages contain the alert name, the answer and its summary, but no quotes. The summary is written by the model and can repeat details from logs. If an investigation fails, the message says only that; the reason is on the web page.
 - Claude Opus 5.6 needs 30-day data retention at Anthropic. Without that, choose another model with `-model`.

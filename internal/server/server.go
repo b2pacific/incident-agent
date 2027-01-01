@@ -13,7 +13,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -40,7 +42,15 @@ type Config struct {
 	SlackURL    string        // incoming webhook; empty turns it off
 	ExternalURL string        // address of this server, for links in messages
 	Log         *slog.Logger
-	Investigate func(ctx context.Context, name string, w telemetry.Window, began time.Time) (*agent.Result, error) // began is the first alert
+	Investigate func(ctx context.Context, j Job) (*agent.Result, error)
+}
+
+// Job is one incident to investigate.
+type Job struct {
+	Name   string
+	Window telemetry.Window
+	Began  time.Time // the first alert
+	Past   []telemetry.PastIncident
 }
 
 // States of a run.
@@ -56,9 +66,13 @@ type Run struct {
 	ID       string    `json:"id"`
 	Title    string    `json:"title"`
 	Group    string    `json:"group"`
+	Alerts   []string  `json:"alerts,omitempty"` // names with the labels that say what they are about
 	State    string    `json:"state"`
 	Error    string    `json:"error,omitempty"`
 	Answer   string    `json:"answer,omitempty"`
+	Summary  string    `json:"summary,omitempty"`
+	Verdict  string    `json:"verdict,omitempty"` // right or wrong, from a person
+	Note     string    `json:"note,omitempty"`    // from the same person
 	Cost     float64   `json:"cost_usd"`
 	Created  time.Time `json:"created"`
 	Finished time.Time `json:"finished"`
@@ -67,8 +81,11 @@ type Run struct {
 
 // Server is an http.Handler that owns a queue of investigations.
 type Server struct {
-	cfg   Config
-	mux   *http.ServeMux
+	cfg Config
+	mux *http.ServeMux
+	// A browser that knows the password sends it along with forms on other
+	// sites too. Requests from programs are not affected.
+	cross *http.CrossOriginProtection
 	queue chan string
 
 	mu      sync.Mutex
@@ -103,7 +120,7 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Server{cfg: cfg, queue: make(chan string, cfg.Queue), runs: runs, mux: http.NewServeMux()}
+	s := &Server{cfg: cfg, queue: make(chan string, cfg.Queue), runs: runs, mux: http.NewServeMux(), cross: http.NewCrossOriginProtection()}
 	for _, r := range runs {
 		if r.State == queued || r.State == running {
 			r.State, r.Error, r.Finished = failed, "The server stopped before this finished.", time.Now().UTC()
@@ -116,7 +133,8 @@ func New(cfg Config) (*Server, error) {
 	s.mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok\n")) })
 	s.mux.Handle("POST /webhook/alertmanager", s.auth(s.webhook))
 	s.mux.Handle("GET /{$}", s.auth(s.index))
-	s.mux.Handle("GET /investigations/{id}", s.auth(s.file("report.html", "text/html; charset=utf-8")))
+	s.mux.Handle("GET /investigations/{id}", s.auth(s.page))
+	s.mux.Handle("POST /investigations/{id}/review", s.auth(s.review))
 	s.mux.Handle("GET /api/investigations/{id}", s.auth(s.file("result.json", "application/json")))
 	s.mux.Handle("GET /metrics", s.auth(s.serveMetrics))
 	return s, nil
@@ -124,10 +142,10 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	h := w.Header()
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors 'none'")
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 	h.Set("X-Content-Type-Options", "nosniff")
-	h.Set("Referrer-Policy", "no-referrer")
-	s.mux.ServeHTTP(w, r)
+	h.Set("Referrer-Policy", "same-origin")
+	s.cross.Handler(s.mux).ServeHTTP(w, r)
 }
 
 // auth accepts the token as a bearer token, or as the password of basic
@@ -186,12 +204,13 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var first time.Time
-	names := map[string]bool{}
+	names, subjects := map[string]bool{}, map[string]bool{}
 	for _, a := range n.Alerts {
 		if a.Status != "firing" {
 			continue
 		}
 		names[a.Labels["alertname"]] = true
+		subjects[subject(a.Labels)] = true
 		if first.IsZero() || a.StartsAt.Before(first) {
 			first = a.StartsAt
 		}
@@ -203,7 +222,7 @@ func (s *Server) webhook(w http.ResponseWriter, r *http.Request) {
 	if first.IsZero() { // without a start, the period would begin in the year 1
 		first = time.Now()
 	}
-	run := &Run{ID: newID(), Title: title(names, n.CommonLabels), Group: n.GroupKey, State: queued, Created: time.Now().UTC(), First: first.UTC()}
+	run := &Run{ID: newID(), Title: title(names, n.CommonLabels), Group: n.GroupKey, Alerts: slices.Sorted(maps.Keys(subjects)), State: queued, Created: time.Now().UTC(), First: first.UTC()}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -244,6 +263,20 @@ func reply(w http.ResponseWriter, code int, status, id string) {
 	_ = json.NewEncoder(w).Encode(map[string]string{"status": status, "id": id})
 }
 
+// subjectLabels say what an alert is about. Pod names are left out, because
+// they change with each rollout.
+var subjectLabels = []string{"namespace", "service", "service_name", "job"}
+
+func subject(labels map[string]string) string {
+	t := labels["alertname"]
+	for _, k := range subjectLabels {
+		if v := labels[k]; v != "" {
+			t += " " + k + "=" + v
+		}
+	}
+	return t
+}
+
 func title(names map[string]bool, labels map[string]string) string {
 	l := make([]string, 0, len(names))
 	for n := range names {
@@ -251,7 +284,7 @@ func title(names map[string]bool, labels map[string]string) string {
 	}
 	sort.Strings(l)
 	t := strings.Join(l, ", ")
-	for _, k := range []string{"namespace", "service", "service_name", "job"} {
+	for _, k := range subjectLabels {
 		if v := labels[k]; v != "" {
 			t += " " + k + "=" + v
 		}
@@ -301,7 +334,8 @@ func (s *Server) run(ctx context.Context, id string) {
 	s.cfg.Log.Info("investigation started", "id", id, "title", r.Title)
 	c, cancel := context.WithTimeout(ctx, s.cfg.Timeout)
 	defer cancel()
-	res, err := s.cfg.Investigate(c, r.Title, telemetry.Window{Start: r.First.Add(-s.cfg.Lookback), End: time.Now().UTC()}, r.First)
+	past := s.past(r)
+	res, err := s.cfg.Investigate(c, Job{Name: r.Title, Window: telemetry.Window{Start: r.First.Add(-s.cfg.Lookback), End: time.Now().UTC()}, Began: r.First, Past: past})
 	if err == nil {
 		err = saveResult(s.cfg.Dir, id, res)
 	}
@@ -317,7 +351,7 @@ func (s *Server) run(ctx context.Context, id string) {
 	})
 	s.prune()
 	if ctx.Err() == nil && s.cfg.SlackURL != "" { // silence would look like work in progress
-		if err := s.notify(ctx, r, res, err); err != nil {
+		if err := s.notify(ctx, r, res, before(past), err); err != nil {
 			s.cfg.Log.Error("notify Slack", "id", id, "err", err)
 			s.count(func(c *counters) { c.slackErrors++ })
 		}
@@ -328,7 +362,7 @@ func (s *Server) finish(r *Run, res *agent.Result, err error, f func(*counters))
 	s.update(r, func() {
 		r.State, r.Finished = done, time.Now().UTC()
 		if res != nil {
-			r.Cost, r.Answer = res.CostUSD, report.Headline(res.Diagnosis)
+			r.Cost, r.Answer, r.Summary = res.CostUSD, report.Headline(res.Diagnosis), res.Diagnosis.Summary
 		}
 		if err != nil {
 			r.State, r.Error = failed, redact.Text(err.Error())
@@ -376,7 +410,7 @@ func (s *Server) index(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	rows := make([]report.Row, 0, len(s.runs))
 	for _, r := range s.runs {
-		rows = append(rows, report.Row{ID: r.ID, Title: r.Title, State: r.State, Answer: r.Answer, Started: r.Created, Error: r.Error})
+		rows = append(rows, report.Row{ID: r.ID, Title: r.Title, State: r.State, Answer: r.Answer, Started: r.Created, Error: r.Error, Verdict: r.Verdict})
 	}
 	s.mu.Unlock()
 	sort.Slice(rows, func(i, j int) bool { return rows[i].ID > rows[j].ID })
@@ -415,6 +449,10 @@ func (s *Server) file(name, contentType string) http.HandlerFunc {
 func (s *Server) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	s.mu.Lock()
 	m, waiting, cost := s.metrics, len(s.queue), s.spent()
+	checked := map[string]int{}
+	for _, r := range s.runs {
+		checked[r.Verdict]++
+	}
 	s.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	p := func(kind, name, help string, v any) {
@@ -432,6 +470,8 @@ func (s *Server) serveMetrics(w http.ResponseWriter, _ *http.Request) {
 	p("counter", `incident_agent_investigations_total{outcome="failed"}`, "", m.failed)
 	p("counter", `incident_agent_investigations_total{outcome="over_budget"}`, "", m.overBudget)
 	p("counter", "incident_agent_slack_errors_total", "Messages that could not be sent.", m.slackErrors)
+	p("gauge", `incident_agent_reviewed_answers{verdict="right"}`, "Stored answers that a person checked.", checked[telemetry.Right])
+	p("gauge", `incident_agent_reviewed_answers{verdict="wrong"}`, "", checked[telemetry.Wrong])
 	p("gauge", "incident_agent_queue_length", "Investigations waiting.", waiting)
 	p("gauge", "incident_agent_cost_24h_usd", "Model cost of the last 24 hours at list price.", cost)
 }

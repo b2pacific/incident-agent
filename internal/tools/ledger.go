@@ -72,6 +72,9 @@ func (l *Ledger) CheckQuote(id, quote string) error {
 	if !ok {
 		return fmt.Errorf("evidence %q does not exist", id)
 	}
+	if e.Tool == pastTool {
+		return fmt.Errorf("%s describes earlier incidents and proves nothing about this one; cite evidence from this incident", e.ID)
+	}
 	q := normalise(quote)
 	if len(q) < minQuote {
 		return fmt.Errorf("quote %q is too short to identify anything; copy at least %d characters", quote, minQuote)

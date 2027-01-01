@@ -258,6 +258,22 @@ type Sources struct {
 	Metrics  MetricSource
 	Commits  CommitSource
 	Profiles ProfileSource
+	Past     []PastIncident // earlier investigations, newest first
+}
+
+// What a person said about an answer. Empty means that nobody checked it.
+const (
+	Right = "right"
+	Wrong = "wrong"
+)
+
+// PastIncident is an earlier investigation.
+type PastIncident struct {
+	ID, Title       string
+	Began           time.Time
+	Answer, Summary string
+	Verdict, Note   string // from a person
+	SameAlert       bool   // as the incident under investigation
 }
 
 func containsFold(s, sub string) bool {

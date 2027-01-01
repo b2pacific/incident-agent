@@ -119,7 +119,7 @@ func (c *Config) Open() (func(name string, w telemetry.Window) telemetry.Sources
 	if len(c.Profiles) > 0 {
 		s.Profiles = profile.Source{Endpoints: c.Profiles}
 	}
-	if s == (telemetry.Sources{}) {
+	if s.Alerts == nil && s.Logs == nil && s.Traces == nil && s.Objects == nil && s.Commits == nil && s.Profiles == nil {
 		return nil, errors.New("the configuration names no telemetry source")
 	}
 	return func(name string, w telemetry.Window) telemetry.Sources {
