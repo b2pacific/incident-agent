@@ -42,7 +42,7 @@ func Open(dirs []string) (*Git, error) {
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	// A repository's own settings must not run programs. The operator chose the
 	// directory, so it may belong to another user, as mounted volumes often do.
-	args = append([]string{"-C", dir, "-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "--no-pager"}, args...)
+	args = append([]string{"-C", dir, "-c", "safe.directory=*", "-c", "log.showSignature=false", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", "--no-pager"}, args...)
 	cmd := exec.CommandContext(ctx, "git", args...) // #nosec G204 -- fixed program, checked arguments
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -70,7 +70,7 @@ func (g *Git) Commits(ctx context.Context, w telemetry.Window) ([]telemetry.Comm
 			if err != nil {
 				return nil, err
 			}
-			out = append(out, telemetry.Commit{Repo: name, Hash: f[0], Author: f[1], Time: at.UTC(), Subject: f[3], Files: strings.Fields(f[4])})
+			out = append(out, telemetry.Commit{Repo: name, Hash: f[0], Author: f[1], Time: at.UTC(), Subject: f[3], Files: strings.FieldsFunc(f[4], func(r rune) bool { return r == '\n' })})
 		}
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
