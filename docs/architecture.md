@@ -45,6 +45,8 @@ alert or question
 
 **One broken source does not stop the work.** Monitoring often fails in the same incident. If a source cannot be read, the model is told to go on with the others, and the report names what was down. If the alerts cannot be read, `serve` uses the start time that Alertmanager sent. Only when Prometheus is the sole source does an investigation end there.
 
+**An earlier incident is a lead, not proof.** Incidents often repeat, so the agent sees causes that people confirmed. The same symptom can still have a new cause. Code therefore rejects citations of earlier incidents, and answers that nobody checked are not shown.
+
 **The skeptic has its own context.** A model that reviews its own transcript tends to agree with it.
 
 **A quote proves that text exists, not that it supports the claim.** Code can decide the first. The second is a judgement, which is the skeptic's job. Both can still be wrong.

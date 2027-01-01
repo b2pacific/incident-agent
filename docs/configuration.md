@@ -66,6 +66,25 @@ receivers:
 
 The server reads its token from `INCIDENT_AGENT_TOKEN` and an optional Slack address from `SLACK_WEBHOOK_URL`. `deploy/kubernetes.yaml` runs it in a cluster.
 
+## Past incidents
+
+Incidents repeat. Each report on the server asks if the answer was right, and what fixed the problem. When the same alert comes back:
+
+- The Slack message and the report say how often it was investigated before, and show the last cause that a person confirmed, with their note.
+- The agent gets the tool `past_incidents`. It shows confirmed causes, answers that were wrong, and notes. An answer that nobody checked is not shown, so a mistake cannot spread by itself.
+- An earlier cause is only a lead. Code rejects a diagnosis that cites it as evidence.
+
+"The same alert" means the same Alertmanager group, or the same alert name with the same `namespace`, `service`, `service_name` and `job`.
+
+To review from a script, send a form:
+
+```sh
+curl -H "Authorization: Bearer $INCIDENT_AGENT_TOKEN" https://incident-agent.example.com/investigations/ID/review \
+  --data-urlencode verdict=right --data-urlencode "note=Reverted the pool size"
+```
+
+`/metrics` counts right and wrong answers, which shows how good the agent is on your incidents. Reviews are deleted together with their investigation after `-keep`.
+
 ## Other agents
 
 `incident-agent mcp` offers the same tools over MCP. For Claude Code:

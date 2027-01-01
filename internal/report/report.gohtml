@@ -3,14 +3,21 @@
 {{with .Diagnosis}}<h1>{{if .Causes}}{{range $i, $c := .Causes}}{{if $i}}, {{end}}{{$c.Entity}}{{end}}{{else}}Insufficient evidence{{end}}</h1>
 <p>{{.Summary}}</p>{{end}}
 {{range .Notes}}<p class="unproven">{{.}}</p>{{end}}
+{{with .Review}}{{with .Before}}<p class="before">{{.}}</p>{{end}}{{end}}
 {{range .Diagnosis.Causes}}<section class="cause"><h3>{{.Entity}}</h3><p><span class="{{.Confidence}}">{{.Confidence}} confidence.</span> {{.Mechanism}}</p>
 {{range .Claims}}<p>{{.Statement}}</p>{{range .Citations}}<blockquote><a href="#{{.Evidence}}">{{.Evidence}}</a> <code>{{.Quote}}</code></blockquote>{{end}}{{end}}
 {{with .Verdict}}<p><strong class="{{.Ruling}}">Skeptic: {{.Ruling}}.</strong> {{.Reason}}</p>{{end}}</section>{{end}}
 {{with .Diagnosis.Propagation}}<h2>How it spread</h2><ol>{{range .}}<li>{{.}}</li>{{end}}</ol>{{end}}
 {{with .Diagnosis.NextSteps}}<h2>Next steps</h2><ol>{{range .}}<li>{{.}}</li>{{end}}</ol>{{end}}
 {{if or .Diagnosis.RuledOut .Diagnosis.Rejected}}<h2>Ruled out</h2><ul>{{range .Diagnosis.RuledOut}}<li>{{.Hypothesis}}: {{.Reason}}</li>{{end}}{{range .Diagnosis.Rejected}}<li><code>{{.Entity}}</code>, refuted by the skeptic: {{.Verdict.Reason}}</li>{{end}}</ul>{{end}}
+{{with .Review}}{{if .ID}}<h2 id="review">Was this answer right?</h2>
+<form method="post" action="/investigations/{{.ID}}/review">
+<p>{{if .Verdict}}Marked as <strong class="answer-{{.Verdict}}">{{.Verdict}}</strong>. {{end}}The next investigation of this alert sees what you say here.</p>
+<p><label for="note">What was the cause, and what fixed it?</label><br><textarea id="note" name="note" rows="3" maxlength="{{.MaxNote}}">{{.Note}}</textarea></p>
+<p><button name="verdict" value="right">Right</button> <button name="verdict" value="wrong">Wrong</button>{{if .Verdict}} <button name="verdict" value="">Remove</button>{{end}}</p>
+</form>{{end}}{{end}}
 <h2>Evidence</h2>{{range .Evidence}}<details id="{{.ID}}"><summary>{{.ID}} <code>{{.Tool}} {{printf "%s" .Input}}</code> <span class="dim">{{.By}}</span></summary><pre>{{.Output}}</pre></details>{{end}}
-<h2>Run</h2><p class="dim">{{.Model}}, skeptic {{or .Skeptic "none"}}. {{.Turns}} turns, {{len .Evidence}} tool results, {{duration .Seconds}}, {{cost .}}.{{if .Revised}} The skeptic's objections led to a second attempt.{{end}}</p>
+<h2>Run</h2><p class="dim">{{.Model}}, skeptic {{or .Skeptic "none"}}. {{.Turns}} turns, {{len .Evidence}} tool results, {{duration .Seconds}}, {{cost .Result}}.{{if .Revised}} The skeptic's objections led to a second attempt.{{end}}</p>
 <details><summary>Steps</summary><div class="scroll"><table><tr><th>Who</th><th>Action</th><th>Result</th></tr>{{range .Steps}}<tr><td>{{.By}} {{.Turn}}</td><td><code>{{.Action}}</code></td><td>{{.Result}}</td></tr>{{end}}</table></div></details>
 <script>addEventListener("hashchange",o);function o(){var d=document.getElementById(location.hash.slice(1));if(d&&d.tagName==="DETAILS")d.open=true}o()</script>
 </body></html>

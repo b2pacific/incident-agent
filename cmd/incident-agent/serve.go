@@ -61,9 +61,9 @@ func serve(ctx context.Context, args []string, _, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	cfg.Investigate = func(ctx context.Context, name string, w telemetry.Window, began time.Time) (*agent.Result, error) {
-		src := open(name, w)
-		src.Began = began
+	cfg.Investigate = func(ctx context.Context, j server.Job) (*agent.Result, error) {
+		src := open(j.Name, j.Window)
+		src.Began, src.Past = j.Began, j.Past
 		return agent.Investigate(ctx, inv, skeptic, src, "", m.cfg)
 	}
 	s, err := server.New(cfg)

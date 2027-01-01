@@ -76,6 +76,15 @@ func saveResult(dir, id string, res *agent.Result) error {
 	return errors.Join(writeFile(dir, id, "result.json", data), writeFile(dir, id, "report.html", page.Bytes()))
 }
 
+func loadResult(dir, id string) (*agent.Result, error) {
+	data, err := readFile(dir, id, "result.json")
+	if err != nil {
+		return nil, err
+	}
+	var res agent.Result
+	return &res, json.Unmarshal(data, &res)
+}
+
 // writeFile replaces a file in one step, so a crash cannot leave half of it.
 func writeFile(dir, id, name string, data []byte) error {
 	d := filepath.Join(dir, id)
@@ -98,13 +107,16 @@ var slackEscape = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
 // notify posts the answer. Quotes from the evidence stay out of the message,
 // because a channel often has more readers than the logs have. So does the text
 // of a failure, which can name internal addresses.
-func (s *Server) notify(ctx context.Context, r *Run, res *agent.Result, failure error) error {
+func (s *Server) notify(ctx context.Context, r *Run, res *agent.Result, before string, failure error) error {
 	text, path, label := "*"+slackEscape.Replace(r.Title)+"*\n", "/investigations/"+r.ID, "Evidence and next steps"
 	if failure != nil {
 		text += "The investigation failed, so there is no answer for this alert."
 		path, label = "/", "Reason"
 	} else {
 		text += slackEscape.Replace(report.Headline(res.Diagnosis)) + "\n" + slackEscape.Replace(res.Diagnosis.Summary)
+	}
+	if before != "" {
+		text += "\n" + slackEscape.Replace(before)
 	}
 	if s.cfg.ExternalURL != "" {
 		text += "\n<" + strings.TrimRight(s.cfg.ExternalURL, "/") + path + "|" + label + ">"

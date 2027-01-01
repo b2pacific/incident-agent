@@ -128,6 +128,10 @@ func New(ctx context.Context, src telemetry.Sources, ledger *Ledger) (*Toolbox, 
 		b.add("capture_profile", "Capture a Go pprof profile from a running service and show its most expensive functions and call paths. Targets: "+strings.Join(src.Profiles.Targets(), ", "),
 			b.captureProfile, props{"target": enum("Service", src.Profiles.Targets()...), "kind": enum("Profile kind", "cpu", "heap", "goroutine")}, "target", "kind")
 	}
+	if len(src.Past) > 0 {
+		b.add(pastTool, "Show earlier investigations of this alert and causes that people confirmed. Incidents often repeat, so look here early. An earlier cause is a lead to test, not evidence.",
+			b.pastIncidents, props{"contains": str("Text in the title, cause or note, such as a service name")})
+	}
 	b.add("read_evidence", "Read an earlier tool result again by its ID.", b.readEvidence, props{"id": str("Such as E3")}, "id")
 	return b, nil
 }
@@ -206,7 +210,7 @@ func (b *Toolbox) HasEntity(ctx context.Context, e telemetry.Entity) (bool, erro
 		}
 	}
 	for _, ev := range b.ledger.All() {
-		if strings.Contains(normalise(ev.Output), strings.ToLower(e.Name)) {
+		if ev.Tool != pastTool && strings.Contains(normalise(ev.Output), strings.ToLower(e.Name)) {
 			return true, nil
 		}
 	}
